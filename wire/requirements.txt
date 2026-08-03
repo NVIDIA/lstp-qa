@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Raw (libusb) LSTP QA extension dependencies.
+# Installed on top of the base lstp-qa requirements (pytest, pyyaml).
+pyusb>=1.2.1

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Verify PEP 8 (pycodestyle).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CFG="${ROOT}/style/ruff.toml"
+cd "$ROOT"
+.venv/bin/ruff format --config="$CFG" --check .
+exec .venv/bin/ruff check --config="$CFG" .
