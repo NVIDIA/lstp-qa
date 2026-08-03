@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Apply PEP 8 (ruff format). Requires: .venv + pip install -r style/requirements.txt
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CFG="${ROOT}/style/ruff.toml"
+cd "$ROOT"
+exec .venv/bin/ruff format --config="$CFG" .

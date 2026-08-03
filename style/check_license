@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Verify SPDX license headers on tracked source files.
+# Documents that cannot carry source-style headers, LICENSE, and CODEOWNERS are exempt.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+COPYRIGHT='SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.'
+LICENSE='SPDX-License-Identifier: Apache-2.0'
+
+C_LINE1='/*'
+C_LINE2=" * ${COPYRIGHT}"
+C_LINE3=" * ${LICENSE}"
+HASH_LINE1="# ${COPYRIGHT}"
+HASH_LINE2="# ${LICENSE}"
+
+is_exempt() {
+  local f="$1"
+  case "$f" in
+    *.md|*.pdf|LICENSE|CODEOWNERS) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+has_exact_c_header() {
+  local f="$1"
+  local l1 l2 l3
+  {
+    IFS= read -r l1 || true
+    IFS= read -r l2 || true
+    IFS= read -r l3 || true
+  } <"$f"
+  [[ "$l1" == "$C_LINE1" && "$l2" == "$C_LINE2" && "$l3" == "$C_LINE3" ]]
+}
+
+# Exact two-line "# SPDX-..." header as the first two lines, or lines 2-3 after a shebang.
+has_exact_hash_header() {
+  local f="$1"
+  local l1 l2 l3
+  {
+    IFS= read -r l1 || true
+    IFS= read -r l2 || true
+    IFS= read -r l3 || true
+  } <"$f"
+
+  if [[ "$l1" == "$HASH_LINE1" && "$l2" == "$HASH_LINE2" ]]; then
+    return 0
+  fi
+  if [[ "$l1" == '#!'* && "$l2" == "$HASH_LINE1" && "$l3" == "$HASH_LINE2" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+has_exact_header() {
+  local f="$1"
+  case "$f" in
+    *.c) has_exact_c_header "$f" ;;
+    *) has_exact_hash_header "$f" ;;
+  esac
+}
+
+missing=()
+while IFS= read -r -d '' f; do
+  if is_exempt "$f"; then
+    continue
+  fi
+  if [[ ! -f "$f" ]]; then
+    continue
+  fi
+  if ! has_exact_header "$f"; then
+    missing+=("$f")
+  fi
+done < <(git ls-files -z)
+
+if ((${#missing[@]})); then
+  echo "Missing or incorrect SPDX license header in:" >&2
+  printf '  %s\n' "${missing[@]}" >&2
+  echo >&2
+  echo "Required exactly:" >&2
+  echo "  For *.c (first three lines):" >&2
+  echo "    ${C_LINE1}" >&2
+  echo "    ${C_LINE2}" >&2
+  echo "    ${C_LINE3}" >&2
+  echo "  Otherwise (first two lines; shebang may precede them):" >&2
+  echo "    ${HASH_LINE1}" >&2
+  echo "    ${HASH_LINE2}" >&2
+  exit 1
+fi
+
+echo "All checked files have a valid SPDX license header."

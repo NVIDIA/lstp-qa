@@ -1,154 +1,158 @@
-# __NVIDIA_OSS__ Standard Repo Template
+# LSTP QA Test Suite
 
-This README file is from the NVIDIA_OSS standard repo template of [PLC-OSS-Template](https://github.com/NVIDIA-GitHub-Management/PLC-OSS-Template?tab=readme-ov-file). It provides a list of files in the PLC-OSS-Template and guidelines on how to use (clone and customize) them.
+Hardware-level regression tests for the LSTP host-and-device ecosystem. Pytest
+exercises SPI, GPIO, LED, I2C, UART, and IPMI interfaces that the Linux driver
+exposes over USB, validating the host driver and attached LSTP devices
+end-to-end against board YAML expectations.
 
-**Upon completing the customization for the project repo, the repo admin should replace this README template with the project specific README file.**
+A companion **wire suite** under [`wire/`](wire/) tests the LSTP protocol itself,
+speaking to the device directly over USB bulk endpoints with no kernel driver in
+the path. It covers what this suite structurally cannot reach — malformed frames,
+short headers, bad lengths, reserved opcodes, config bounds — and shares the same
+board YAML. See [`wire/README.md`](wire/README.md).
 
-- Files (org-wide templates in the NVIDIA .github org repo; per-repo overrides allowed) in [PLC-OSS-Template](https://github.com/NVIDIA-GitHub-Management/PLC-OSS-Template?tab=readme-ov-file)
+## Prerequisites
 
-   - Root 
-     - README.md skeleton (CTA + Quickstart + Support/Security/Governance links) 
-     - LICENSE (Apache 2.0 by default)
-        - For other licenses, see the [Confluence page](https://confluence.nvidia.com/pages/viewpage.action?pageId=788418816) for other licenses
-        - CLA.md file (delete if not using MIT or BSD licenses)
-     - CODE_OF_CONDUCT.md 
-     - SECURITY.md (vuln reporting path) 
-     - CONTRIBUTING.md (base; repo can add specifics)
-     - SUPPORT.md (Support levels/channels)
-     - GOVERNANCE.md (baseline; repo may extend)
-     - CITATION.md (for projects that need citation)
+- **LSTP hardware** with the `lstp` kernel module loaded (`sudo modprobe lstp`).
+  SPI tests also need spidev bound to flash CS lines (`auto_bind_spidev=1` on
+  `modprobe`, or the suite binds via sysfs during setup).
+- **Board config** in `boards/<name>.yaml` (see [Board configuration](#board-configuration)).
+- **Python 3** virtual environment with packages from `requirements.txt`.
+- **Elevated commands** — many tests run privileged operations through `sudo -n`
+  in [`_priv.py`](_priv.py) (for example `modprobe`, `i2cdetect`, sysfs writes
+  via `tee`, and `dmesg -r`). The test user needs a matching sudoers allowlist,
+  or run pytest as root for local debugging.
 
-   - .github/ 
-     - ISSUE_TEMPLATE/ (<https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository>)
-       - bug.yml, feature.yml, task.yml, config.yml 
-     - PULL_REQUEST_TEMPLATE.md (<https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository>)
-     - workflows/
-     - Note: workflow-templates/ for starter workflows should live in the org-level .github repo, not per-repo
+## Quick start
 
-   - Repo-specific (not org-template, maintained by the team)
-     - CODEOWNERS (place at .github/CODEOWNERS or repo root)
-     - CHANGELOG.md (or RELEASE.md) 
-     - ROADMAP.md 
-     - MAINTAINERS.md 
-     - NOTICE or THIRD_PARTY_NOTICES / THIRD_PARTY_LICENSES (dependency specific)
-     - Build/package files (CMake, pyproject, Dockerfile, etc.)
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 
-   - Recommended structure and hygiene
-     - docs/
-     - examples/
-     - tests/
-     - scripts/
-     - Container/dev env: Dockerfile, docker/, .devcontainer/ (optional)
-     - Build/package (language-specific):
-       - Python: pyproject.toml, setup.cfg/setup.py, requirements.txt, environment.yml
-       - C++: CMakeLists.txt, cmake/, vcpkg.json
-     - Repo hygiene: .gitignore, .gitattributes, .editorconfig, .pre-commit-config.yaml, .clang-format
+# Full suite (discovery + every configured domain + multichannel when applicable)
+.venv/bin/pytest lstp_test.py -v --tb=short --board HELLOWORLD547
 
+# Pin a specific USB interface (optional)
+.venv/bin/pytest lstp_test.py -v --tb=short --board HELLOWORLD547 --usb-path 1-1:1.0
 
-## Usage of [PLC-OSS-Template](https://github.com/NVIDIA-GitHub-Management/PLC-OSS-Template?tab=readme-ov-file) for NEW NVIDIA OSS repos
-
-1. Clone the [PLC-OSS-Template](https://github.com/NVIDIA-GitHub-Management/PLC-OSS-Template?tab=readme-ov-file)
-2. Find/replace all in the clone of `___PROJECT___` and `__PROJECT_NAME__` with the name of the specific project.
-3. Inspect all files to make sure all replacements work and update text as needed
-
-
-**What you can reuse immediately**
-- CODE_OF_CONDUCT.md
-- SECURITY.md
-- CONTRIBUTING.md (base)
-- .github/ISSUE_TEMPLATE/.yml (bug/feature/task + config.yml)
-- .github/PULL_REQUEST_TEMPLATE.md
-- Reusable workflows 
-
-**What you must customize per repo**
-- README.md: copy the skeleton and fill in product-specific details (Quickstart, Requirements, Usage, Support level, links)
-- LICENSE: check file is correct, update year, consult Confluence for alternatives https://confluence.nvidia.com/pages/viewpage.action?pageId=788418816, add CLA.md only if your license/process requires it
-- CODEOWNERS: replace <TEAM> with your GitHub team handle(s). Place at .github/CODEOWNERS (or repo root)
-- MAINTAINERS.md: list maintainers names/roles, escalation path
-- CHANGELOG.md (or RELEASE.md): track releases/changes
-- SUPPORT.md: Update for your project
-- ROADMAP.md (optional): upcoming milestones
-- NOTICE / THIRD_PARTY_NOTICES (if you ship third‑party content)
-- Build/package files (CMake/pyproject/Dockerfile/etc.), tests/, docs/, examples/, scripts/ as appropriate
-- Workflows: Edit if you need custom behavior 
-
-
-4. Change git origin to point to new repo and push
-5. Remove the line break below and everything above it
-
-## Usage for existing NVIDIA OSS repos
-
-1. Follow the steps above, but add the files to your existing repo and merge
-
-<!-- REMOVE THE LINE BELOW AND EVERYTHING ABOVE -->
------------------------------------------
-# [Project Title]
-One-sentence value proposition for users. Who is it for, and why it matters. 
-
-# Overview
-What the project does? Why the project is useful?
-Provide a brief overview, highlighting key features or problem-solving capabilities.
-
-# Getting Started
-Guide users on how they can get started with the project. This should include basic installation step, quick-start examples 
-```bash
-# Option A: Package manager (pip/conda/npm/etc.)
-<copy-paste install>
-
-# Option B: Container
-docker run <image> <args>
-
-# Verify (hello world)
-<one-liner or ~10-line example>
+# Discovery plus one domain
+.venv/bin/pytest lstp_test.py -v --tb=short --board HELLOWORLD547 --suite spi
 ```
-# Requirements
-Include a list of pre-requisites. 
-- OS/Arch: <summary or link to full matrix>
-- Runtime/Compiler: <versions>
-- GPU/Drivers (if applicable): CUDA <ver>, driver <ver>, etc.
 
-# Usage
-```bash
-# Minimal runnable snippet (≤20 lines)
-<code>
+### `--board`
+
+Required. Selects `boards/<stem>.yaml`; matching is case-insensitive
+(`boards/helloworld547.yaml` → `--board HELLOWORLD547`).
+
+### `--usb-path` (optional)
+
+Basename under `/sys/bus/usb/devices` (for example `1-1:1.0`). Use when more
+than one LSTP interface matches the board `device_name`; otherwise the first
+match is used.
+
+### `--suite` (optional)
+
+Omit for a full run (discovery plus every configured domain, and multichannel
+when applicable). When set, discovery always runs, then the selected domain:
+
+| `--suite` | Also runs |
+|-----------|-----------|
+| `spi` | SPI |
+| `gpio` | GPIO |
+| `led` | LED |
+| `i2c` | I2C |
+| `irq` | GPIO, I2C, and IRQ (IRQ tests depend on GPIO direction and I2C `i2cdetect` passing first) |
+| `uart` | UART (the whole UART class is omitted when no device has both `console` and `baud` in YAML) |
+| `ipmi` | IPMI module only (no test cases implemented yet) |
+
+**Multichannel** is not a `--suite` value. During a full run, `test_multichannel`
+runs when `multichannel.scaling_factor` is non-zero and at least two bandwidth
+domains are active: `i2c.bandwidth`, GPIO lines tagged `gpio` (not `led`), or
+`uart.devices.*.bandwidth`.
+
+## How it fits together
+
+- [`lstp_test.py`](lstp_test.py) loads `boards/*.yaml` and collects thin
+  `LstpTest*` wrappers around the `test_*.py` modules.
+- [`conftest.py`](conftest.py) defines CLI options, session fixtures
+  (`usb_sysfs`, `lstp_channels`, per-domain maps), parametrization, and
+  `--suite` filtering.
+- [`test_*.py`](.) holds the test logic.
+
+Discovery selects the USB sysfs node where the `lstp` driver is bound and
+`<usb>/lstp/name` matches the board YAML `device_name`. SPI master numbers,
+gpiochip indices, and I2C bus numbers come from the live `lstp/channel/` walk,
+not from hardcoded values in the tests.
+
+## Board configuration
+
+Add `boards/<stem>.yaml` and pass `--board <stem>`. The repo ships
+[`boards/helloworld547.yaml`](boards/helloworld547.yaml) as a reference for the
+[OpenSMA Helloworld547](https://github.com/NVIDIA/OpenSMA/tree/vr_sma/src/boards/mcxn547helloworld)
+board (`--board HELLOWORLD547`).
+
+Each file documents its schema in comments (`device_name`, `init`, `spi`, `gpio`,
+`i2c`, `uart`, `ipmi`, `multichannel`). Use `[]`, `{}`, or `0` for empty
+sections, as noted in those comments.
+
+## Test coverage
+
+| Module | What it checks |
+|--------|----------------|
+| `test_discovery` | Driver loaded, USB bind and `device_name`, channel walk vs `init:`, dmesg errors since connect |
+| `test_spi` | SPI children, spidev bind/unbind, CS count, node access, flash JEDEC ID, sector erase/program/read |
+| `test_gpio` | Expected gpiochips, line count/names/directions, output toggle, read/write bandwidth |
+| `test_led` | LED devices from GPIO rows tagged `led`, brightness, timer blink, hardware pattern engine |
+| `test_i2c` | Expected buses, `i2cdetect` (optional strict mode per bus), at24 EEPROM install/read/write, read bandwidth |
+| `test_irq` | GPIO loopback IRQ edges; I2C expander-driven IRQ edges (`gpio.irq_loopback`, `gpio.irq_i2c_expander`) |
+| `test_uart` | Loopback bandwidth and overflow recovery when `uart.devices.<name>` defines `console`, `baud`, and the optional `bandwidth` / `overflow` blocks |
+| `test_ipmi` | Placeholder class only — no tests yet |
+| `test_multichannel` | Concurrent I2C, GPIO, and UART bandwidth; each parallel result must meet the solo YAML floor times `multichannel.scaling_factor` |
+
+### Protocol-level coverage
+
+Driver-independent protocol tests live in the [`wire/`](wire/) suite (framing,
+status codes, config bounds, negative cases, per-target deviation tracking). Run
+it from this directory:
+
+```sh
+.venv/bin/pip install -r wire/requirements.txt
+.venv/bin/pytest wire --board HELLOWORLD547 -m "not slow and not stress"
 ```
-- More examples/tutorials: <link>
-- API reference: <link>
 
-# Performance (Optional)
-Summary of benchmarks; link to detailed results and hardware used.
+Note that the wire suite detaches the `lstp` driver while it runs, so re-bind the
+interface before returning to `lstp_test.py`.
 
-## Releases & Roadmap 
-- Releases/Changelog: <link>
-- (Optional) Next milestones or link to `ROADMAP.md`.
-  
-# Contribution Guidelines
-- Start here: `CONTRIBUTING.md`
-- Code of Conduct: `CODE_OF_CONDUCT.md`
-- Development quickstart (build/test):
-```bash
-<clone> && <deps> && <build/test>
+### Not yet covered
+
+- SPI or LED sustained bandwidth measurements
+- LED triggers beyond timer and hardware pattern (for example default-on, heartbeat)
+- IPMI command/response through misc device nodes
+- Automated device-tree overlay load/unload
+
+## Python coding style
+
+Sources follow [PEP 8](https://peps.python.org/pep-0008/) with a 100-column limit.
+Settings and scripts live under [`style/`](style/):
+
+```sh
+.venv/bin/pip install -r style/requirements.txt
+./style/format    # ruff format
+./style/lint      # ruff format --check + ruff check
 ```
-## Governance & Maintainers
-- Governance: `GOVERNANCE.md`
-- Maintainers: <team/handles>
-- Labeling/triage policy: <link>
 
-## Security
-- Vulnerability disclosure: `SECURITY.md`
-- Do not file public issues for security reports.
+## Repository layout
 
-## Support
-- Level: <Experimental | Maintained | Stable>
-- How to get help: Issues/Discussions/<channel link>
-- Response expectations (if any).
-
-# Community
-Provide the channel for community communications.
-
-# References
-Provide a list of related references
-
-# License
-This project is licensed under the [NAME HERE] License - see the LICENSE.md file for details
-- License: <link>
+```text
+.
+├── lstp_test.py            # entry point, board YAML loader, LstpTest* collectors
+├── conftest.py             # CLI options, fixtures, parametrization, --suite filter
+├── test_*.py               # per-domain tests (discovery, spi, gpio, led, i2c, …)
+├── _priv.py                # sudo -n wrappers for privileged operations
+├── _device_results.py      # per-device outcomes and test result messages
+├── board_config.py         # board YAML loader shared with the wire suite
+├── boards/                 # board YAML expectations (helloworld547.yaml, …)
+├── wire/                   # protocol-level suite over libusb (see wire/README.md)
+├── requirements.txt        # pytest runtime dependencies
+└── style/                  # PEP 8 config, format/lint scripts
+```
