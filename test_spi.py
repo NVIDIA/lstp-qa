@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import stat
 import struct
 import subprocess
@@ -34,6 +35,12 @@ logger = logging.getLogger(__name__)
 
 class TestSpi:
     """SPI masters and device nodes vs board YAML."""
+
+    NO_DEVICES = "no spi.devices in board YAML"
+    NO_SECTION = "no spi in board YAML"
+    NO_SPI_FLASH = "no spi.spi_flash in board YAML"
+    NO_BANDWIDTH = "no spi.bandwidth in board YAML"
+    NO_BANDWIDTH_CASES = "no spi.bandwidth.cases in board YAML"
 
     SPI_BUS_DEVICES = "/sys/bus/spi/devices"
     SPIDEV_BIND = "/sys/bus/spi/drivers/spidev/bind"
@@ -61,6 +68,8 @@ class TestSpi:
     # Bus configuration fallbacks (override via board YAML spi.spi_speed_hz / spi_mode)
     DEFAULT_SPI_SPEED_HZ = 1_000_000
     DEFAULT_SPI_MODE = 0
+    BANDWIDTH_MIN_RUNTIME_S = 5.0
+    BANDWIDTH_MIN_CYCLES = 1000
 
     @classmethod
     def _run(cls, cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
@@ -75,6 +84,14 @@ class TestSpi:
     def _flash_parent_key(flash_id: str) -> str:
         """Map ``label@CSn`` flash id to its parent SPI channel label."""
         return flash_id.rsplit("@CS", 1)[0]
+
+    @staticmethod
+    def _bandwidth_case_key(flash_id: str, test_bytes: int) -> str:
+        return f"{flash_id} len={test_bytes}"
+
+    @staticmethod
+    def _bandwidth_parent_key(case_key: str) -> str:
+        return case_key.rsplit(" len=", 1)[0]
 
     @classmethod
     def _list_cs_devices(cls, masters) -> list[str]:
@@ -174,9 +191,9 @@ class TestSpi:
         *spi_masters* maps channel label -> sysfs master name (``spiN``).
         """
         if "spi" not in board_cfg:
-            pytest.skip("No spi in board YAML")
+            pytest.skip(cls.NO_SECTION)
         if not board_cfg.get("spi", {}).get("devices"):
-            pytest.skip("No spi.devices in board YAML")
+            pytest.skip(cls.NO_DEVICES)
 
         _priv.sudo_run(["modprobe", "spidev"])
 
@@ -318,7 +335,6 @@ class TestSpi:
         while time.monotonic() < deadline:
             if not (dev.xfer2([params["cmd_read_status"], 0])[1] & params["status_busy_mask"]):
                 return
-            time.sleep(0.01)
         raise TimeoutError("SPI flash BUSY did not clear within timeout")
 
     @classmethod
@@ -361,10 +377,10 @@ class TestSpi:
         """Each SPI master must have ``spiX.Y`` children under sysfs."""
         expected = self.get_expected_configs(board_cfg)
         if not expected:
-            pytest.skip("No spi.devices in board YAML")
+            pytest.skip(self.NO_DEVICES)
 
         runner = DeviceRunner(
-            board_cfg, "spi", "spi_children", skip="No spi.devices in board YAML", request=request
+            board_cfg, "spi", "spi_children", skip=self.NO_DEVICES, request=request
         )
         for label in expected:
 
@@ -381,14 +397,14 @@ class TestSpi:
         """Each SPI master must have /dev/spidev entries after driver binding."""
         expected = self.get_expected_configs(board_cfg)
         if not expected:
-            pytest.skip("No spi.devices in board YAML")
+            pytest.skip(self.NO_DEVICES)
 
         runner = DeviceRunner(
             board_cfg,
             "spi",
             "spidev_devices_exist",
             requires=[("spi", "spi_children")],
-            skip="No spi.devices in board YAML",
+            skip=self.NO_DEVICES,
             request=request,
         )
         for label in expected:
@@ -411,14 +427,14 @@ class TestSpi:
         """Chip-select count per master must match the board YAML expectation."""
         expected = self.get_expected_configs(board_cfg)
         if not expected:
-            pytest.skip("No spi.devices in board YAML")
+            pytest.skip(self.NO_DEVICES)
 
         runner = DeviceRunner(
             board_cfg,
             "spi",
             "spidev_cs_count",
             requires=[("spi", "spi_children")],
-            skip="No spi.devices in board YAML",
+            skip=self.NO_DEVICES,
             request=request,
         )
         for label, cfg in expected.items():
@@ -438,14 +454,14 @@ class TestSpi:
         """Every discovered /dev/spidevX.Y node must be a character device."""
         expected = self.get_expected_configs(board_cfg)
         if not expected:
-            pytest.skip("No spi.devices in board YAML")
+            pytest.skip(self.NO_DEVICES)
 
         runner = DeviceRunner(
             board_cfg,
             "spi",
             "spidev_nodes_accessible",
             requires=[("spi", "spi_children")],
-            skip="No spi.devices in board YAML",
+            skip=self.NO_DEVICES,
             request=request,
         )
         for label in expected:
@@ -469,7 +485,7 @@ class TestSpi:
             pytest.skip("spidev python package not installed")
         flash_ids = self.get_spi_flash_ids(board_cfg)
         if not flash_ids:
-            pytest.skip("No spi.spi_flash configured")
+            pytest.skip(self.NO_SPI_FLASH)
 
         runner = DeviceRunner(
             board_cfg,
@@ -501,13 +517,159 @@ class TestSpi:
             runner.run(flash_id, _one)
         runner.finish()
 
+    def test_spi_bandwidth(self, board_cfg, lstp_channels, spidev_devices, request) -> None:
+        """Each configured SPI flash must meet effective program and read bandwidth."""
+        if spidev is None:
+            pytest.skip("spidev python package not installed")
+
+        flash_ids = self.get_spi_flash_ids(board_cfg)
+        if not flash_ids:
+            pytest.skip(self.NO_SPI_FLASH)
+
+        bandwidth_cfg = board_cfg.get("spi", {}).get("bandwidth") or {}
+        if not bandwidth_cfg:
+            pytest.skip(self.NO_BANDWIDTH)
+
+        bandwidth_cases = bandwidth_cfg.get("cases") or []
+        if not bandwidth_cases:
+            pytest.skip(self.NO_BANDWIDTH_CASES)
+        for case in bandwidth_cases:
+            assert isinstance(case, list) and len(case) == 2, (
+                "each spi.bandwidth case must be [bytes, min_bps]"
+            )
+            assert int(case[0]) > 0, "spi.bandwidth case bytes must be greater than zero"
+            assert float(case[1]) >= 0, "spi.bandwidth case min_bps must not be negative"
+
+        runner = DeviceRunner(
+            board_cfg,
+            "spi",
+            "spi_bandwidth",
+            requires=[("spi", "flash_jedec_id", self._bandwidth_parent_key)],
+            request=request,
+        )
+        for flash_id in flash_ids:
+            for case in bandwidth_cases:
+                test_bytes = int(case[0])
+                min_bps = float(case[1])
+                case_key = self._bandwidth_case_key(flash_id, test_bytes)
+
+                def _one(fid=flash_id, length=test_bytes, floor=min_bps, key=case_key) -> None:
+                    self._require_spidev_setup(spidev_devices)
+                    spi_flash = self.resolve_spi_flash(
+                        fid, board_cfg, lstp_channels, spidev_devices
+                    )
+                    page_size = spi_flash["page_size"]
+                    sector_size = spi_flash["sector_size"]
+                    start_addr = spi_flash["start_addr"]
+                    erase_bytes = ((length + sector_size - 1) // sector_size) * sector_size
+                    assert start_addr % sector_size == 0, (
+                        f"SPI flash start_addr 0x{start_addr:x} must be sector-aligned"
+                    )
+                    assert start_addr + erase_bytes <= spi_flash["size"], (
+                        f"SPI flash bandwidth window 0x{start_addr:x}-"
+                        f"0x{start_addr + erase_bytes:x} exceeds configured size "
+                        f"0x{spi_flash['size']:x}"
+                    )
+
+                    pretest_fill_byte = 0xA5
+                    pattern = random.randbytes(length)
+                    while pattern[0] == pretest_fill_byte:
+                        pattern = random.randbytes(length)
+
+                    dev = self._open_flash(spi_flash["spidev_path"], spi_flash)
+                    try:
+                        for offset in range(0, erase_bytes, sector_size):
+                            self._flash_sector_erase(dev, start_addr + offset, spi_flash)
+
+                        pretest_fill = bytes([pretest_fill_byte]) * length
+                        for offset in range(0, length, page_size):
+                            self._flash_page_program(
+                                dev,
+                                start_addr + offset,
+                                pretest_fill[offset : offset + page_size],
+                                spi_flash,
+                            )
+                        written_fill = self._flash_read_data(dev, start_addr, length, spi_flash)
+                        assert written_fill == pretest_fill, "SPI flash pretest fill did not verify"
+
+                        for offset in range(0, erase_bytes, sector_size):
+                            self._flash_sector_erase(dev, start_addr + offset, spi_flash)
+                        erased = self._flash_read_data(dev, start_addr, erase_bytes, spi_flash)
+                        not_erased_offset = next(
+                            (offset for offset, value in enumerate(erased) if value != 0xFF), None
+                        )
+                        assert not_erased_offset is None, (
+                            f"SPI flash erase left 0x{erased[not_erased_offset]:02x} "
+                            f"at offset 0x{not_erased_offset:x}"
+                        )
+
+                        program_start = time.perf_counter()
+                        for offset in range(0, length, page_size):
+                            self._flash_page_program(
+                                dev,
+                                start_addr + offset,
+                                pattern[offset : offset + page_size],
+                                spi_flash,
+                            )
+                        program_elapsed = time.perf_counter() - program_start
+
+                        read_cycles = 0
+                        read_start = time.perf_counter()
+                        while (
+                            read_cycles < self.BANDWIDTH_MIN_CYCLES
+                            or time.perf_counter() - read_start < self.BANDWIDTH_MIN_RUNTIME_S
+                        ):
+                            readback = self._flash_read_data(dev, start_addr, length, spi_flash)
+                            read_cycles += 1
+                            if readback != pattern:
+                                break
+                        read_elapsed = time.perf_counter() - read_start
+
+                        for offset in range(0, erase_bytes, sector_size):
+                            self._flash_sector_erase(dev, start_addr + offset, spi_flash)
+                    finally:
+                        dev.close()
+
+                    mismatch_offset = next(
+                        (
+                            offset
+                            for offset, (expected, actual) in enumerate(zip(pattern, readback))
+                            if expected != actual
+                        ),
+                        None,
+                    )
+                    assert len(readback) == length, (
+                        f"SPI flash readback returned {len(readback)}/{length} bytes"
+                    )
+                    assert mismatch_offset is None, (
+                        f"Random-pattern mismatch at offset 0x{mismatch_offset:x}: "
+                        f"expected 0x{pattern[mismatch_offset]:02x}, "
+                        f"got 0x{readback[mismatch_offset]:02x}"
+                    )
+
+                    payload_bits = length * 8
+                    program_bps = payload_bits / program_elapsed
+                    read_bps = payload_bits * read_cycles / read_elapsed
+                    summary = (
+                        f"program {program_bps:.0f} bps, read {read_bps:.0f} bps "
+                        f"over {read_cycles} cycles/{read_elapsed:.2f} s "
+                        f"(expected >= {floor:.0f})"
+                    )
+                    if program_bps < floor or read_bps < floor:
+                        pytest.fail(summary)
+                    runner.add_detail(key, summary)
+
+                runner.run(case_key, _one)
+
+        runner.finish()
+
     def test_flash_write_read(self, board_cfg, lstp_channels, spidev_devices, request) -> None:
         """Erase one sector, write incrementing 32-bit values, then verify."""
         if spidev is None:
             pytest.skip("spidev python package not installed")
         flash_ids = self.get_spi_flash_ids(board_cfg)
         if not flash_ids:
-            pytest.skip("No spi.spi_flash configured")
+            pytest.skip(self.NO_SPI_FLASH)
 
         runner = DeviceRunner(
             board_cfg,

@@ -25,7 +25,7 @@ import time
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 from _device_results import DeviceRunner, skip_unless_passed
 from ops import ch0, i2c
@@ -266,7 +266,7 @@ class TestI2cTargets:
             "channel did not recover after the absent-target error"
         )
         if proto.Status.TIMEOUT in (rstatus, wstatus):
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F13: absent I2C target answers LSTP_TIMEOUT; SADD I2C-017 "
                 "requires LSTP_NACK on the unacknowledged address phase"
             )
@@ -546,7 +546,7 @@ class TestI2cCapabilities:
             "channel not usable after bus recovery"
         )
         if status == proto.Status.ERROR:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F16: I2C BUS_RECOVERY on an idle bus answers LSTP_ERROR "
                 "instead of LSTP_SUCCESS; the driver's recover_bus() surfaces this "
                 "as a failure. SADD leaves the idle-bus return undefined -- tracked "
@@ -727,7 +727,7 @@ class TestI2cConfig:
             bad = bytes([0x05]) + bytes(snap.config[1:])
             status, _ = ch0.request_write_body(wire_transport, cid, bad)
             if status == proto.Status.SUCCESS:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: invalid I2C speed 0x05 accepted with "
                     "LSTP_SUCCESS; SADD I2C-003 requires NOT_SUPP/ERROR"
                 )

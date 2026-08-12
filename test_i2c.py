@@ -31,11 +31,14 @@ try:
 except ImportError:
     smbus2 = None
 
-_DISCOVERY_SKIP = "device not discovered (see test_expected_buses)"
-
 
 class TestI2c:
     """I2C buses, address detection, and optional at24 EEPROM vs board YAML."""
+
+    NO_DEVICES = "no i2c.devices in board YAML"
+    DISCOVERY_SKIP = "I2C device not discovered (see test_expected_buses)"
+    NO_EEPROM = "no i2c.i2c_eeprom in board YAML"
+    NO_BANDWIDTH = "no i2c.bandwidth in board YAML"
 
     BW_CYCLES = 100
     BW_SLOW_CHECK_INTERVAL = 5
@@ -470,7 +473,9 @@ class TestI2c:
 
     def test_i2cdetect_runs_cleanly(self, board_cfg, i2c_buses, request) -> None:
         """i2cdetect must exit 0 and produce a valid scan table for every bus."""
-        runner = DeviceRunner(board_cfg, "i2c", "i2cdetect_runs_cleanly", request=request)
+        runner = DeviceRunner(
+            board_cfg, "i2c", "i2cdetect_runs_cleanly", skip=self.NO_DEVICES, request=request
+        )
         expected = self.get_expected_configs(board_cfg)
         for device_label in expected:
 
@@ -481,7 +486,7 @@ class TestI2c:
                     "Invalid i2cdetect scan table"
                 )
 
-            runner.run(device_label, _one, when=device_label in i2c_buses, skip=_DISCOVERY_SKIP)
+            runner.run(device_label, _one, when=device_label in i2c_buses, skip=self.DISCOVERY_SKIP)
         runner.finish()
 
     def test_i2cdetect_expected_addresses(self, board_cfg, i2c_buses, request) -> None:
@@ -491,6 +496,7 @@ class TestI2c:
             "i2c",
             "i2cdetect_expected_addresses",
             requires=[("i2c", "i2cdetect_runs_cleanly")],
+            skip=self.NO_DEVICES,
             request=request,
         )
         i2c_cfg = board_cfg.get("i2c", {})
@@ -518,7 +524,7 @@ class TestI2c:
                     f"{sorted(f'0x{a:02x}' for a in expected - detected)!r}"
                 )
 
-            runner.run(device_label, _one, when=device_label in i2c_buses, skip=_DISCOVERY_SKIP)
+            runner.run(device_label, _one, when=device_label in i2c_buses, skip=self.DISCOVERY_SKIP)
         runner.finish()
 
     def test_i2c_transaction_paths(self, board_cfg, i2c_buses, request) -> None:
@@ -528,7 +534,7 @@ class TestI2c:
 
         targets, failures = self.get_eeprom_transaction_targets(board_cfg, i2c_buses)
         if not targets and not failures:
-            pytest.skip("no i2c.i2c_eeprom targets configured")
+            pytest.skip(self.NO_EEPROM)
 
         runner = DeviceRunner(
             board_cfg,
@@ -567,7 +573,7 @@ class TestI2c:
 
         targets, failures = self.get_eeprom_transaction_targets(board_cfg, i2c_buses)
         if not targets and not failures:
-            pytest.skip("no i2c.i2c_eeprom targets configured")
+            pytest.skip(self.NO_EEPROM)
 
         runner = DeviceRunner(
             board_cfg,
@@ -606,13 +612,14 @@ class TestI2c:
         i2c_cfg = board_cfg.get("i2c", {})
         targets = self.parse_bandwidth_cfg(i2c_cfg)
         if not targets:
-            pytest.skip("no i2c.bandwidth targets configured")
+            pytest.skip(self.NO_BANDWIDTH)
 
         runner = DeviceRunner(
             board_cfg,
             "i2c",
             "i2c_bandwidth",
             requires=[("i2c", "i2cdetect_expected_addresses", self._parent_bus_key)],
+            finding="F22",
             request=request,
         )
         expected_buses = set(self.get_expected_configs(board_cfg))
@@ -636,7 +643,7 @@ class TestI2c:
                         pytest.fail(summary)
                     runner.add_detail(key, summary)
 
-                runner.run(case_key, _one, when=bus_name in i2c_buses, skip=_DISCOVERY_SKIP)
+                runner.run(case_key, _one, when=bus_name in i2c_buses, skip=self.DISCOVERY_SKIP)
 
         runner.finish()
 
@@ -653,7 +660,7 @@ class TestI2c:
     def test_eeprom_sysfs(self, board_cfg, i2c_eeproms: dict, request) -> None:
         """at24 device directory and eeprom attribute must exist in sysfs."""
         if not i2c_eeproms:
-            pytest.skip("no i2c.i2c_eeprom targets configured")
+            pytest.skip(self.NO_EEPROM)
         runner = DeviceRunner(
             board_cfg,
             "i2c",
@@ -673,7 +680,7 @@ class TestI2c:
     def test_eeprom_size(self, board_cfg, i2c_eeproms: dict, request) -> None:
         """EEPROM file size must match the expected capacity from board YAML."""
         if not i2c_eeproms:
-            pytest.skip("no i2c.i2c_eeprom targets configured")
+            pytest.skip(self.NO_EEPROM)
         runner = DeviceRunner(
             board_cfg, "i2c", "eeprom_size", requires=[("i2c", "eeprom_sysfs")], request=request
         )
@@ -690,7 +697,7 @@ class TestI2c:
     def test_eeprom_write_read(self, board_cfg, i2c_eeproms: dict, request) -> None:
         """Write incrementing 32-bit values across the full EEPROM, then verify."""
         if not i2c_eeproms:
-            pytest.skip("no i2c.i2c_eeprom targets configured")
+            pytest.skip(self.NO_EEPROM)
         runner = DeviceRunner(
             board_cfg,
             "i2c",

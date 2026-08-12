@@ -13,9 +13,9 @@ from __future__ import annotations
 from test_discovery import TestDiscovery
 from test_spi import TestSpi
 from test_gpio import TestGpio
+from test_irq import TestIrq
 from test_led import TestLed
 from test_i2c import TestI2c
-from test_irq import TestIrq
 from test_uart import TestUart
 from test_ipmi import TestIpmi
 from test_multichannel import TestMultichannel
@@ -33,16 +33,16 @@ class LstpTestGpio(TestGpio):
     """Collected suite; logic in :class:`test_gpio.TestGpio`."""
 
 
+class LstpTestIrq(TestIrq):
+    """Collected suite; logic in :class:`test_irq.TestIrq`."""
+
+
 class LstpTestLed(TestLed):
     """Collected suite; logic in :class:`test_led.TestLed`."""
 
 
 class LstpTestI2c(TestI2c):
     """Collected suite; logic in :class:`test_i2c.TestI2c`."""
-
-
-class LstpTestIrq(TestIrq):
-    """Collected suite; logic in :class:`test_irq.TestIrq`."""
 
 
 class LstpTestUart(TestUart):

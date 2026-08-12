@@ -11,9 +11,11 @@ import os
 
 import pytest
 
+import _deviations
 from _device_results import SETUP_ERROR_KEY, report_details
 from board_config import BOARDS, read_board_cfg
 from test_discovery import TestDiscovery
+from test_gpio import TestGpio
 from test_i2c import TestI2c
 from test_led import TestLed
 from test_spi import TestSpi
@@ -35,6 +37,8 @@ _SUITE_CLASS_MAP = {
 def pytest_configure(config):
     global _config
     _config = config
+    board = config.getoption("--board", default=None)
+    _deviations.configure(board, read_board_cfg(board) if board else None)
 
 
 @pytest.hookimpl(trylast=True)
@@ -96,7 +100,7 @@ def pytest_collection_modifyitems(config, items):
         if "Discovery" in name:
             selected.append(item)
         elif suite == "irq":
-            if any(tag in name for tag in ("Irq", "Gpio", "I2c")):
+            if any(tag in name for tag in ("Irq", "Gpio")):
                 selected.append(item)
             else:
                 deselected.append(item)
@@ -124,8 +128,9 @@ def board_cfg(board_name):
     cfg = read_board_cfg(board_name)
     if cfg is None:
         avail = ", ".join(sorted(BOARDS)) or "(none)"
-        pytest.skip(f"Unknown board {board_name!r} (available: {avail})")
+        pytest.skip(f"unknown board {board_name!r} (available: {avail})")
     cfg.setdefault("_results", {})
+    TestGpio.get_expected_configs(cfg)
     return cfg
 
 
@@ -189,7 +194,7 @@ def usb_leds(usb_sysfs):
 def led_reset(led_devices):
     """Clear patterns and park every configured LED around each test."""
     if not led_devices:
-        pytest.skip("No LEDs configured in board YAML (gpio rows tagged led)")
+        pytest.skip(TestLed.NO_DEVICES)
     present = [name for name in led_devices if os.path.isdir(os.path.join(TestLed.LEDS_ROOT, name))]
     TestLed.clear_pattern_all(present)
     for name in present:

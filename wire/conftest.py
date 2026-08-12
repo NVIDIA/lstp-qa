@@ -197,14 +197,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     riding along so CI stays unblocked -- so spell it out, and flag declarations
     this run never reproduced as candidates for deletion.
     """
-    import deviations
+    import _deviations
 
-    rows = deviations.report_rows()
+    rows = _deviations.report_rows()
     if not rows:
         return
 
     tr = terminalreporter
-    tr.write_sep("=", f"LSTP deviations: {deviations.target()}")
+    tr.write_sep("=", f"LSTP deviations: {_deviations.target()}")
     for row in rows:
         mark = "seen" if row["observed"] else "not seen"
         ticket = f" [{row['ticket']}]" if row["ticket"] else ""
@@ -213,9 +213,9 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             % (row["finding"], row["status"], mark, row["note"][:88], ticket)
         )
 
-    opens = [r for r in rows if r["status"] == deviations.OPEN]
-    accepted = [r for r in rows if r["status"] == deviations.ACCEPTED]
-    undeclared = deviations.undeclared_ids()
+    opens = [r for r in rows if r["status"] == _deviations.OPEN]
+    accepted = [r for r in rows if r["status"] == _deviations.ACCEPTED]
+    undeclared = _deviations.undeclared_ids()
     tr.write_line(
         "  totals: %d open defect(s) xfailed, %d accepted waiver(s), %d undeclared"
         % (len(opens), len(accepted), len(undeclared))
@@ -225,7 +225,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
             "  UNDECLARED (hard failures): %s -- triage, then declare or fix"
             % ", ".join(undeclared)
         )
-    stale = deviations.unobserved_ids()
+    stale = _deviations.unobserved_ids()
     if stale:
         tr.write_line(
             "  never reproduced this run: %s -- either the covering test did not "
@@ -238,7 +238,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         import json
 
         payload = {
-            "target": deviations.target(),
+            "target": _deviations.target(),
             "exitstatus": int(exitstatus),
             "findings": list(rows),
         }
@@ -256,12 +256,12 @@ def wire_deviations(request):
     hard failure. Loading it once per session is what keeps a finding recorded for
     one part from silently excusing another part.
     """
-    import deviations
+    import _deviations
 
     board = request.config.getoption("--board", default=None)
     cfg = read_board_cfg(board) if board else None
-    deviations.configure(board, cfg)
-    yield deviations
+    _deviations.configure(board, cfg)
+    yield _deviations
 
 
 @pytest.fixture(scope="session")

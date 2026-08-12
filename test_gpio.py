@@ -7,16 +7,15 @@
 #   devices:   chip_label -> offset -> [line_name, input|output|led]
 #   bandwidth: expected bandwidth (ops/s; latency threshold derived as 1e6/ops µs/op)
 #
-# IRQ tests live in ``test_irq.py`` (``gpio.irq_loopback`` / ``gpio.irq_i2c_expander``).
-# ``gc->names`` lists every pin; line count/names tests cover all rows.
-# Direction/toggle/bandwidth tests run on ``gpio`` rows only.
-#
 # Usage: --suite gpio
+# IRQ tests live in ``test_irq.py`` and LED tests live in ``test_led.py``.
 
 from __future__ import annotations
 
+from functools import partial
 import os
 from pathlib import Path
+import random
 import re
 import statistics
 import subprocess
@@ -24,7 +23,7 @@ import time
 
 import pytest
 
-from _device_results import PASSED, DeviceRunner
+from _device_results import DeviceRunner
 
 try:
     import gpiod
@@ -32,20 +31,24 @@ try:
 except ImportError:
     gpiod = None
 
-_DISCOVERY_SKIP = "device not discovered (see test_expected_gpiochips)"
-
 
 class TestGpio:
     """GPIO chips and lines vs board YAML."""
 
-    # lstp-gpio.c registers LED pins with the LED class; gpiolib reports them as
-    # input consumer="kernel", not as user-requestable outputs. YAML ``led`` rows
-    # expect this string in the direction test.
+    # lstp-gpio.c LED pins show as input consumer="kernel" in gpioinfo.
     LED_GPIOINFO_DIRECTION = 'input consumer="kernel"'
 
+    # gpiod v1:  line 0: "GPIO_00"  unused  input  active-high
+    # gpiod v2:  line 0: "GPIO_00"  input
+    #            line 5: "led0"     output consumer="kernel"
     GPIOINFO_LINE_RE = re.compile(
-        r'^\s*line\s+(\d+):\s*(?:"([^"]*)"|(\S+))\s+((?:input|output)(?:\s+consumer="[^"]*")?)'
+        r'^\s*line\s+(\d+):\s*(?:"([^"]*)"|(\S+))\s+'
+        r"(?:(?!input\b|output\b)\S+\s+)?"
+        r'((?:input|output)(?:\s+consumer="[^"]*")?)'
     )
+
+    NO_DEVICES = "no gpio.devices in board YAML"
+    DISCOVERY_SKIP = "GPIO device not discovered (see test_expected_gpiochips)"
 
     TOGGLE_CYCLES = 500
     BW_CYCLES = 500
@@ -59,31 +62,68 @@ class TestGpio:
 
     @classmethod
     def get_expected_configs(cls, cfg: dict) -> dict:
-        """Return ``gpio.devices`` as ``{chip_label: {offset: pin row}}``."""
-        return cfg.get("gpio", {}).get("devices", {})
+        """Return ``cfg['gpio']['devices']``; build ``cfg['_gpio']`` once (session fixture):
+        cfg['_gpio']
+        ├── pin_lists # for toggle / bandwidth tests (non-led)
+        │   └── <chip>
+        │       ├── gpio: [input + output offsets]
+        │       └── outputs: [output offsets]
+        └── expected_info # gpioinfo (+ LED kind)
+            └── <chip>
+                └── <offset>: {name, kind, direction}
+                    kind: gpio | led
+                    direction: input | output | 'input consumer="kernel"'
+        """
+        devices = cfg.get("gpio", {}).get("devices", {}) or {}
+        if "_gpio" in cfg:
+            return devices
+
+        pin_lists: dict[str, dict[str, list[int]]] = {}
+        expected_info: dict[str, dict[int, dict[str, str]]] = {}
+        for chip_label, rows in devices.items():
+            gpios, outputs, lines = [], [], {}
+            for offset, (name, direction) in sorted(rows.items(), key=lambda kv: int(kv[0])):
+                direction = str(direction).strip().lower()
+                offset_i = int(offset)
+                if direction in ("input", "output"):
+                    gpios.append(offset_i)
+                    if direction == "output":
+                        outputs.append(offset_i)
+                    kind, gpioinfo_direction = "gpio", direction
+                elif direction == "led":
+                    kind, gpioinfo_direction = "led", cls.LED_GPIOINFO_DIRECTION
+                else:
+                    raise ValueError(f"Invalid pin direction {direction!r} at offset {offset_i}")
+                lines[offset_i] = {"name": name, "kind": kind, "direction": gpioinfo_direction}
+            pin_lists[chip_label] = {"gpio": gpios, "outputs": outputs}
+            expected_info[chip_label] = lines
+
+        cfg["_gpio"] = {"pin_lists": pin_lists, "expected_info": expected_info}
+        return devices
 
     @classmethod
     def expected_gpioinfo(cls, cfg: dict, chip_label: str) -> dict[int, dict[str, str]]:
-        """Return expected gpioinfo fields per offset from ``[line_name, input|output|led]``."""
-        rows = cls.get_expected_configs(cfg).get(chip_label) or {}
-        lines: dict[int, dict[str, str]] = {}
-        for off, entry in rows.items():
-            if len(entry) != 2:
-                raise ValueError(
-                    f"Invalid pin entry (expected [line_name, input|output|led]): {entry!r}"
-                )
-            name, kind = entry[0], str(entry[1]).strip().lower()
-            if kind == "led":
-                lines[int(off)] = {
-                    "name": name,
-                    "kind": "led",
-                    "direction": cls.LED_GPIOINFO_DIRECTION,  # not input|output from YAML
-                }
-            elif kind in ("input", "output"):
-                lines[int(off)] = {"name": name, "kind": "gpio", "direction": kind}
-            else:
-                raise ValueError(f"Invalid pin kind {kind!r} in entry {entry!r}")
-        return lines
+        """Return expected gpioinfo fields for *chip_label* from ``cfg['_gpio']``."""
+        return cfg["_gpio"]["expected_info"].get(chip_label, {})
+
+    @classmethod
+    def chip_pins(cls, cfg: dict, chip_label: str) -> dict[str, list[int]]:
+        """Return ``{gpio, outputs}`` for *chip_label* from ``cfg['_gpio']``."""
+        return cfg["_gpio"]["pin_lists"][chip_label]
+
+    @classmethod
+    def min_ops_per_s(cls, cfg: dict) -> int:
+        """Return the YAML ``gpio.bandwidth`` floor in ops/s (0 if unset)."""
+        raw = cfg.get("gpio", {}).get("bandwidth")
+        if raw in (None, ""):
+            return 0
+        try:
+            min_ops = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"gpio.bandwidth must be an integer, got {raw!r}") from exc
+        if min_ops < 0:
+            raise ValueError(f"gpio.bandwidth must be >= 0, got {min_ops}")
+        return min_ops
 
     @classmethod
     def actual_gpioinfo(cls, chip_name: str) -> dict[int, dict[str, str]]:
@@ -121,44 +161,68 @@ class TestGpio:
         """Compare ``expected_gpioinfo`` vs ``actual_gpioinfo`` on *field*."""
         mismatched = [
             (
-                f"line {off} (expected "
-                f"'{expected[off].get(field)}', "
-                f"got '{actual.get(off, {}).get(field)}')"
+                f"line {offset} (expected "
+                f"'{expected[offset].get(field)}', "
+                f"got '{actual.get(offset, {}).get(field)}')"
             )
-            for off in sorted(expected)
-            if expected[off].get(field) != actual.get(off, {}).get(field)
+            for offset in sorted(expected)
+            if expected[offset].get(field) != actual.get(offset, {}).get(field)
         ]
         unexpected = [
-            f"line {off} ('{actual[off].get(field)}')"
-            for off in sorted(set(actual) - set(expected))
+            f"line {offset} ('{actual[offset].get(field)}')"
+            for offset in sorted(set(actual) - set(expected))
         ]
         return mismatched, unexpected
 
     @classmethod
-    def toggle_line(cls, chip_name: str, offset: int, cycles: int) -> tuple[int, int]:
-        """Toggle a GPIO output line for *cycles*; returns ``(write_errors, readback_errors)``."""
+    def _request_lines(cls, chip_name: str, offsets: list[int], consumer: str):
+        """Request *offsets* with AS_IS settings, or return ``None`` on failure."""
         try:
-            request = gpiod.request_lines(
+            return gpiod.request_lines(
                 f"/dev/{chip_name}",
-                consumer="lstp_qa_toggle",
-                config={offset: gpiod.LineSettings(direction=Direction.AS_IS)},
+                consumer=consumer,
+                config={
+                    offset: gpiod.LineSettings(direction=Direction.AS_IS) for offset in offsets
+                },
             )
         except OSError:
-            return cycles, cycles
+            return None
 
+    @classmethod
+    def toggle_patterns(
+        cls, chip_name: str, offsets: list[int], cycles: int, *, randomize: bool = False
+    ) -> tuple[int, int] | None:
+        """Write *cycles* patterns via multi ``set_values`` / ``get_values``; verify readback.
+
+        With ``randomize=False``, every pin flips 0 <-> 1 each cycle (cycle 0 = ACTIVE).
+        With ``randomize=True``, each cycle draws ``random.getrandbits(N)``
+        (``offsets[0]`` = LSB). Returns ``None`` if the lines could not be requested.
+        """
+        if not offsets:
+            return 0, 0
+        request = cls._request_lines(chip_name, offsets, "lstp_qa_toggle")
+        if request is None:
+            return None
         try:
-            value = Value.INACTIVE
-            write_errors = 0
-            readback_errors = 0
-            for _ in range(cycles):
-                value = Value.ACTIVE if value == Value.INACTIVE else Value.INACTIVE
+            write_errors = readback_errors = 0
+            pin_count = len(offsets)
+            for cycle in range(cycles):
+                if randomize:
+                    mask = random.getrandbits(pin_count)
+                    want = [
+                        Value.ACTIVE if (mask >> i) & 1 else Value.INACTIVE
+                        for i in range(pin_count)
+                    ]
+                else:
+                    bit = Value.ACTIVE if cycle % 2 == 0 else Value.INACTIVE
+                    want = [bit] * pin_count
                 try:
-                    request.set_value(offset, value)
+                    request.set_values(dict(zip(offsets, want)))
                 except OSError:
                     write_errors += 1
                     continue
                 try:
-                    if request.get_value(offset) != value:
+                    if request.get_values(offsets) != want:
                         readback_errors += 1
                 except OSError:
                     readback_errors += 1
@@ -166,139 +230,161 @@ class TestGpio:
         finally:
             request.release()
 
-    @classmethod
-    def _format_bw_stats(
-        cls, label: str, stats: tuple[float, int, float, int, float], *, outcome: str | None = None
-    ) -> str:
-        """Format bandwidth stats with both ops/s and per-operation latency.
+    @staticmethod
+    def _toggle_failure(scope: str, result: tuple[int, int] | None, cycles: int) -> str | None:
+        """Format a toggle failure line, or ``None`` when the run was clean."""
+        if result is None:
+            return f"{scope}: could not request line(s)"
+        write_errors, readback_errors = result
+        parts = []
+        if write_errors:
+            parts.append(f"{write_errors}/{cycles} writes failed")
+        if readback_errors:
+            parts.append(f"{readback_errors}/{cycles} readbacks mismatched")
+        return f"{scope}: {', '.join(parts)}" if parts else None
 
-        Optional *outcome* (``PASSED`` / ``FAILED``) follows *label*, matching I2C
-        ``device: FAILED: …`` FAILURES lines.
-        """
+    @staticmethod
+    def _format_mean_ops(mean_ops: float, label: str | None = None) -> str:
+        """Mean ops/s line for PASSED detail / multichannel (optional ``label:`` prefix)."""
+        detail = f"{mean_ops:.0f} ops/s ({1_000_000 / mean_ops:.0f} µs/op)"
+        return f"{label}: {detail}" if label else detail
+
+    @classmethod
+    def _bw_stats_body(cls, stats: tuple[float, int, float, int, float]) -> str:
+        """Full min/mean/max ops/s for FAILED pin lines (expected floor is the header)."""
         min_ops, min_cyc, max_ops, max_cyc, mean_ops = stats
-        body = (
+        return (
             f"mean={mean_ops:.0f} ops/s ({1_000_000 / mean_ops:.1f} µs/op), "
             f"min={min_ops:.0f} ops/s ({1_000_000 / min_ops:.1f} µs/op, cycle {min_cyc}), "
             f"max={max_ops:.0f} ops/s ({1_000_000 / max_ops:.1f} µs/op, cycle {max_cyc})"
         )
-        if outcome:
-            return f"{label}: {outcome}: {body}"
-        return f"{label}: {body}"
 
     @classmethod
-    def _format_bw_mean(cls, mean_ops: float, expected_ops: int = 0) -> str:
-        """Compact mean bandwidth suffix for PASSED: folding / summaries."""
-        detail = f"{mean_ops:.0f} ops/s ({1_000_000 / mean_ops:.0f} µs/op)"
-        if expected_ops:
-            detail += f", expected >= {expected_ops} ops/s"
-        return detail
+    def _bw_stats_from_samples(
+        cls, samples: list[int], *, pins_per_op: int = 1
+    ) -> tuple[float, int, float, int, float]:
+        """Convert per-call latency samples (ns) to pin-ops/s ``(min, min_i, max, max_i, mean)``."""
+        slowest = max(range(len(samples)), key=lambda i: samples[i])
+        fastest = min(range(len(samples)), key=lambda i: samples[i])
+        mean_ns = statistics.mean(samples)
+
+        def _ops(ns: float) -> float:
+            return float("inf") if ns == 0 else pins_per_op * 1_000_000_000 / ns
+
+        return _ops(samples[slowest]), slowest, _ops(samples[fastest]), fastest, _ops(mean_ns)
 
     @classmethod
-    def _format_bw_summary(cls, label: str, stats: tuple[float, int, float, int, float]) -> str:
-        """Compact one-line mean bandwidth for multichannel reporting."""
-        *_, mean_ops = stats
-        return f"{label}: {cls._format_bw_mean(mean_ops)}"
-
-    @classmethod
-    def measure_write_bw(
-        cls, chip_name: str, offset: int, cycles: int, warmup: int
+    def measure_bw(
+        cls, chip_name: str, offset: int, cycles: int, warmup: int, *, write: bool
     ) -> tuple[float, int, float, int, float] | None:
-        """Measure ``set_value`` bandwidth in ops/s.
-
-        Returns ``(min_ops, min_cycle, max_ops, max_cycle, mean_ops)`` or ``None`` on setup failure.
-        """
-        try:
-            request = gpiod.request_lines(
-                f"/dev/{chip_name}",
-                consumer="lstp_qa_bw_wr",
-                config={offset: gpiod.LineSettings(direction=Direction.AS_IS)},
-            )
-        except OSError:
+        """Measure single-pin bandwidth in ops/s (one op = one pin read or write)."""
+        offsets = [offset]
+        request = cls._request_lines(
+            chip_name, offsets, "lstp_qa_bw_wr" if write else "lstp_qa_bw_rd"
+        )
+        if request is None:
             return None
-
         try:
             value = Value.INACTIVE
-            for _ in range(warmup):
-                value = Value.ACTIVE if value == Value.INACTIVE else Value.INACTIVE
-                try:
-                    request.set_value(offset, value)
-                except OSError:
-                    return None
-
             samples: list[int] = []
-            for _ in range(cycles):
-                value = Value.ACTIVE if value == Value.INACTIVE else Value.INACTIVE
+            for i in range(warmup + cycles):
                 t0 = time.perf_counter_ns()
                 try:
-                    request.set_value(offset, value)
+                    if write:
+                        value = Value.ACTIVE if value == Value.INACTIVE else Value.INACTIVE
+                        request.set_values({offset: value})
+                    else:
+                        request.get_values(offsets)
                 except OSError:
                     return None
-                t1 = time.perf_counter_ns()
-                samples.append(t1 - t0)
-
-            slowest = max(range(len(samples)), key=lambda i: samples[i])
-            fastest = min(range(len(samples)), key=lambda i: samples[i])
-            mean_ns = statistics.mean(samples)
-            min_ops = float("inf") if samples[slowest] == 0 else 1_000_000_000 / samples[slowest]
-            max_ops = float("inf") if samples[fastest] == 0 else 1_000_000_000 / samples[fastest]
-            mean_ops = float("inf") if mean_ns == 0 else 1_000_000_000 / mean_ns
-            return min_ops, slowest, max_ops, fastest, mean_ops
+                if i >= warmup:
+                    samples.append(time.perf_counter_ns() - t0)
+            return cls._bw_stats_from_samples(samples)
         except OSError:
             return None
         finally:
             request.release()
 
-    @classmethod
-    def measure_read_bw(
-        cls, chip_name: str, offset: int, cycles: int, warmup: int
-    ) -> tuple[float, int, float, int, float] | None:
-        """Measure ``get_value`` bandwidth in ops/s.
-
-        Returns ``(min_ops, min_cycle, max_ops, max_cycle, mean_ops)`` or ``None`` on setup failure.
-        """
-        try:
-            request = gpiod.request_lines(
-                f"/dev/{chip_name}",
-                consumer="lstp_qa_bw_rd",
-                config={offset: gpiod.LineSettings(direction=Direction.AS_IS)},
+    def _run_per_chip(
+        self,
+        board_cfg,
+        gpio_chips,
+        request,
+        test_name: str,
+        one,
+        *,
+        requires=None,
+        need_gpiod: bool = False,
+    ) -> None:
+        """DeviceRunner over each YAML chip; *one(label, chip_name, runner)* does the assert."""
+        if need_gpiod and gpiod is None:
+            pytest.skip("python3-gpiod not installed")
+        runner = DeviceRunner(
+            board_cfg,
+            "gpio",
+            test_name,
+            requires=requires or [],
+            skip=self.NO_DEVICES,
+            request=request,
+        )
+        for device_label in board_cfg.get("gpio", {}).get("devices", {}) or {}:
+            runner.run(
+                device_label,
+                partial(one, device_label, gpio_chips[device_label], runner),
+                when=device_label in gpio_chips,
+                skip=self.DISCOVERY_SKIP,
             )
-        except OSError:
-            return None
+        runner.finish()
 
-        try:
-            for _ in range(warmup):
-                try:
-                    request.get_value(offset)
-                except OSError:
-                    return None
+    def _run_bandwidth_suite(self, board_cfg, gpio_chips, request, *, write: bool) -> None:
+        """Single-pin write/read bandwidth over ``outputs`` / ``gpio`` pin lists."""
+        min_ops_per_s = self.min_ops_per_s(board_cfg)
+        pin_key = "outputs" if write else "gpio"
+        kind = "write" if write else "read"
+        row = "output" if write else "gpio"
 
-            samples: list[int] = []
-            for _ in range(cycles):
-                t0 = time.perf_counter_ns()
-                try:
-                    request.get_value(offset)
-                except OSError:
-                    return None
-                t1 = time.perf_counter_ns()
-                samples.append(t1 - t0)
+        def _one(label: str, chip_name: str, runner) -> None:
+            pins = self.chip_pins(board_cfg, label)[pin_key]
+            if not pins:
+                pytest.skip(f"no {row} rows for {label} in board YAML")
+            failures: list[str] = []
+            means: list[float] = []
+            for offset in pins:
+                result = self.measure_bw(
+                    chip_name, offset, self.BW_CYCLES, self.BW_WARMUP, write=write
+                )
+                if result is None:
+                    failures.append(
+                        f"line {offset}: bandwidth measurement failed (request or GPIO I/O error)"
+                    )
+                    continue
+                *_, mean_ops = result
+                means.append(mean_ops)
+                if min_ops_per_s and mean_ops < min_ops_per_s:
+                    failures.append(f"line {offset}: {self._bw_stats_body(result)}")
+            if failures:
+                head = [f"expected >= {min_ops_per_s} ops/s"] if min_ops_per_s else []
+                pytest.fail("\n".join(head + failures))
+            detail = self._format_mean_ops(sum(means) / len(means))
+            if min_ops_per_s:
+                detail += f", expected >= {min_ops_per_s} ops/s"
+            runner.add_detail(label, detail)
 
-            slowest = max(range(len(samples)), key=lambda i: samples[i])
-            fastest = min(range(len(samples)), key=lambda i: samples[i])
-            mean_ns = statistics.mean(samples)
-            min_ops = float("inf") if samples[slowest] == 0 else 1_000_000_000 / samples[slowest]
-            max_ops = float("inf") if samples[fastest] == 0 else 1_000_000_000 / samples[fastest]
-            mean_ops = float("inf") if mean_ns == 0 else 1_000_000_000 / mean_ns
-            return min_ops, slowest, max_ops, fastest, mean_ops
-        except OSError:
-            return None
-        finally:
-            request.release()
+        self._run_per_chip(
+            board_cfg,
+            gpio_chips,
+            request,
+            f"gpio_{kind}_bandwidth",
+            _one,
+            requires=[("gpio", "gpio_line_directions")],
+            need_gpiod=True,
+        )
 
     # ------------------------- GPIO Tests -------------------------
 
     def test_expected_gpiochips(self, board_cfg, gpio_chips) -> None:
         """Discovered GPIO chip labels must match board YAML exactly."""
-        expected = set(self.get_expected_configs(board_cfg))
+        expected = set(board_cfg.get("gpio", {}).get("devices", {}) or {})
         discovered = set(gpio_chips)
         assert discovered == expected, (
             "GPIO chip labels must match board YAML exactly.\n"
@@ -308,220 +394,113 @@ class TestGpio:
 
     def test_gpio_line_count(self, board_cfg, gpio_chips, request) -> None:
         """Gpiochip must expose every pin in board YAML (gpio and led rows)."""
-        runner = DeviceRunner(board_cfg, "gpio", "gpio_line_count", request=request)
-        for device_label in self.get_expected_configs(board_cfg):
 
-            def _one(label=device_label) -> None:
-                chip_name = gpio_chips[label]
-                expected = self.expected_gpioinfo(board_cfg, label)
-                actual = self.actual_gpioinfo(chip_name)
-                assert len(actual) == len(expected), (
-                    f"Expected {len(expected)} lines, got {len(actual)}"
+        def _one(label: str, chip_name: str, _runner) -> None:
+            expected = self.expected_gpioinfo(board_cfg, label)
+            actual = self.actual_gpioinfo(chip_name)
+            assert len(actual) == len(expected), (
+                f"Expected {len(expected)} lines, got {len(actual)}"
+            )
+            ngpio_path = os.path.join("/sys/bus/gpio/devices", chip_name, "ngpio")
+            if os.path.isfile(ngpio_path):
+                ngpio = int(Path(ngpio_path).read_text().strip())
+                assert len(expected) == ngpio, (
+                    f"YAML lists {len(expected)} pins, chip ngpio={ngpio}"
                 )
-                ngpio_path = os.path.join("/sys/bus/gpio/devices", chip_name, "ngpio")
-                if os.path.isfile(ngpio_path):
-                    ngpio = int(Path(ngpio_path).read_text().strip())
-                    assert len(expected) == ngpio, (
-                        f"YAML lists {len(expected)} pins, chip ngpio={ngpio}"
-                    )
 
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-        runner.finish()
+        self._run_per_chip(board_cfg, gpio_chips, request, "gpio_line_count", _one)
 
     def test_gpio_line_names(self, board_cfg, gpio_chips, request) -> None:
         """All ``pin_names`` on the gpiochip (gpio and led rows) must match gpioinfo."""
-        runner = DeviceRunner(
+
+        def _one(label: str, chip_name: str, _runner) -> None:
+            mismatched, unexpected = self.diff_gpioinfo(
+                self.expected_gpioinfo(board_cfg, label), self.actual_gpioinfo(chip_name), "name"
+            )
+            assert not mismatched and not unexpected, (
+                "GPIO chip line names must match board YAML exactly.\n"
+                "Mismatched:\n" + "\n".join(f"  {m}" for m in mismatched) + "\n"
+                "Unexpected:\n" + "\n".join(f"  {u}" for u in unexpected)
+            )
+
+        self._run_per_chip(
             board_cfg,
-            "gpio",
+            gpio_chips,
+            request,
             "gpio_line_names",
+            _one,
             requires=[("gpio", "gpio_line_count")],
-            request=request,
         )
-        for device_label in self.get_expected_configs(board_cfg):
-
-            def _one(label=device_label) -> None:
-                chip_name = gpio_chips[label]
-                expected = self.expected_gpioinfo(board_cfg, label)
-                actual = self.actual_gpioinfo(chip_name)
-                mismatched, unexpected = self.diff_gpioinfo(expected, actual, "name")
-                assert not mismatched and not unexpected, (
-                    "GPIO chip line names must match board YAML exactly.\n"
-                    "Mismatched:\n" + "\n".join(f"  {m}" for m in mismatched) + "\n"
-                    "Unexpected:\n" + "\n".join(f"  {u}" for u in unexpected)
-                )
-
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-        runner.finish()
 
     def test_gpio_line_directions(self, board_cfg, gpio_chips, request) -> None:
-        """Gpioinfo direction must match board YAML for gpio and led rows. ``led`` rows expect
-        ``input consumer=\"kernel\"`` (LED class registration)."""
-        runner = DeviceRunner(
+        """Gpioinfo direction must match board YAML; ``led`` rows expect kernel consumer."""
+
+        def _one(label: str, chip_name: str, _runner) -> None:
+            expected = self.expected_gpioinfo(board_cfg, label)
+            actual = self.actual_gpioinfo(chip_name)
+            expected_gpio = {
+                offset: line for offset, line in expected.items() if line["kind"] == "gpio"
+            }
+            expected_led = {
+                offset: line for offset, line in expected.items() if line["kind"] == "led"
+            }
+            mismatched_gpio, _ = self.diff_gpioinfo(expected_gpio, actual, "direction")
+            mismatched_led, _ = self.diff_gpioinfo(expected_led, actual, "direction")
+            assert not mismatched_gpio and not mismatched_led, (
+                "GPIO line directions must match board YAML for gpio rows "
+                f"and LED rows must appear as {self.LED_GPIOINFO_DIRECTION!r}.\n"
+                "GPIO mismatched:\n" + "\n".join(f"  {m}" for m in mismatched_gpio) + "\n"
+                "LED mismatched:\n" + "\n".join(f"  {m}" for m in mismatched_led)
+            )
+
+        self._run_per_chip(
             board_cfg,
-            "gpio",
+            gpio_chips,
+            request,
             "gpio_line_directions",
+            _one,
             requires=[("gpio", "gpio_line_count")],
-            request=request,
         )
-        for device_label in self.get_expected_configs(board_cfg):
-
-            def _one(label=device_label) -> None:
-                expected = self.expected_gpioinfo(board_cfg, label)
-                actual = self.actual_gpioinfo(gpio_chips[label])
-                expected_gpio = {
-                    off: line for off, line in expected.items() if line["kind"] == "gpio"
-                }
-                expected_led = {
-                    off: line for off, line in expected.items() if line["kind"] == "led"
-                }
-                mismatched_gpio, _ = self.diff_gpioinfo(expected_gpio, actual, "direction")
-                mismatched_led, _ = self.diff_gpioinfo(expected_led, actual, "direction")
-                assert not mismatched_gpio and not mismatched_led, (
-                    "GPIO line directions must match board YAML for gpio rows "
-                    f"and LED rows must appear as {self.LED_GPIOINFO_DIRECTION!r}.\n"
-                    "GPIO mismatched:\n" + "\n".join(f"  {m}" for m in mismatched_gpio) + "\n"
-                    "LED mismatched:\n" + "\n".join(f"  {m}" for m in mismatched_led)
-                )
-
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-        runner.finish()
 
     def test_gpio_toggle(self, board_cfg, gpio_chips, request) -> None:
-        """Toggle each ``gpio`` output row; verify every set reads back."""
-        if gpiod is None:
-            pytest.skip("python3-gpiod not installed")
-        runner = DeviceRunner(
+        """Toggle each output alone, then random multi patterns on all outputs."""
+
+        def _one(label: str, chip_name: str, _runner) -> None:
+            outputs = self.chip_pins(board_cfg, label)["outputs"]
+            if not outputs:
+                pytest.skip(f"no gpio output rows for {label} in board YAML")
+            failures: list[str] = []
+            for offset in outputs:
+                detail = self._toggle_failure(
+                    f"line {offset}",
+                    self.toggle_patterns(chip_name, [offset], self.TOGGLE_CYCLES),
+                    self.TOGGLE_CYCLES,
+                )
+                if detail:
+                    failures.append(detail)
+            detail = self._toggle_failure(
+                f"all outputs ({len(outputs)})",
+                self.toggle_patterns(chip_name, outputs, self.TOGGLE_CYCLES, randomize=True),
+                self.TOGGLE_CYCLES,
+            )
+            if detail:
+                failures.append(detail)
+            assert not failures, "Toggle failures:\n" + "\n".join(failures)
+
+        self._run_per_chip(
             board_cfg,
-            "gpio",
+            gpio_chips,
+            request,
             "gpio_toggle",
+            _one,
             requires=[("gpio", "gpio_line_directions")],
-            request=request,
+            need_gpiod=True,
         )
-        for device_label in self.get_expected_configs(board_cfg):
-
-            def _one(label=device_label) -> None:
-                chip_name = gpio_chips[label]
-                lines = self.expected_gpioinfo(board_cfg, label)
-                outputs = [
-                    off
-                    for off, line in lines.items()
-                    if line["kind"] == "gpio" and line["direction"] == "output"
-                ]
-                if not outputs:
-                    pytest.skip(f"No gpio output rows configured for {label}")
-                failures: list[str] = []
-                for off in outputs:
-                    write_err, read_err = self.toggle_line(chip_name, off, self.TOGGLE_CYCLES)
-                    parts: list[str] = []
-                    if write_err:
-                        parts.append(f"{write_err}/{self.TOGGLE_CYCLES} writes failed")
-                    if read_err:
-                        parts.append(f"{read_err}/{self.TOGGLE_CYCLES} readbacks mismatched")
-                    if parts:
-                        failures.append(f"{label} line {off}: {', '.join(parts)}")
-                assert not failures, "Toggle failures:\n" + "\n".join(failures)
-
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-        runner.finish()
 
     def test_gpio_write_bandwidth(self, board_cfg, gpio_chips, request) -> None:
-        """Measure single-pin set_value bandwidth for every ``gpio`` output row."""
-        if gpiod is None:
-            pytest.skip("python3-gpiod not installed")
-        expected_ops = board_cfg.get("gpio", {}).get("bandwidth", 0)
-        runner = DeviceRunner(
-            board_cfg,
-            "gpio",
-            "gpio_write_bandwidth",
-            requires=[("gpio", "gpio_line_directions")],
-            request=request,
-        )
-        device_ops: dict[str, list[float]] = {}
-        for device_label in self.get_expected_configs(board_cfg):
-
-            def _one(label=device_label) -> None:
-                chip_name = gpio_chips[label]
-                lines = self.expected_gpioinfo(board_cfg, label)
-                outputs = [
-                    off
-                    for off, line in lines.items()
-                    if line["kind"] == "gpio" and line["direction"] == "output"
-                ]
-                if not outputs:
-                    pytest.skip(f"No gpio output rows configured for {label}")
-                pin_lines: list[str] = []
-                failed = False
-                for off in outputs:
-                    result = self.measure_write_bw(chip_name, off, self.BW_CYCLES, self.BW_WARMUP)
-                    if result is None:
-                        pin_lines.append(f"{label} line {off}: FAILED: could not request line")
-                        failed = True
-                        continue
-                    *_, line_mean_ops = result
-                    device_ops.setdefault(label, []).append(line_mean_ops)
-                    pin_ok = not expected_ops or line_mean_ops >= expected_ops
-                    pin_lines.append(
-                        self._format_bw_stats(
-                            f"{label} line {off}", result, outcome="PASSED" if pin_ok else "FAILED"
-                        )
-                    )
-                    if not pin_ok:
-                        failed = True
-                if failed:
-                    pytest.fail("\n".join(pin_lines))
-
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-
-        for label, vals in device_ops.items():
-            if runner.outcome(label) == PASSED:
-                runner.add_detail(label, self._format_bw_mean(sum(vals) / len(vals), expected_ops))
-        runner.finish()
+        """Write bandwidth for every ``gpio`` output row (``gpio.bandwidth`` floor)."""
+        self._run_bandwidth_suite(board_cfg, gpio_chips, request, write=True)
 
     def test_gpio_read_bandwidth(self, board_cfg, gpio_chips, request) -> None:
-        """Measure single-pin get_value bandwidth for every ``gpio`` row."""
-        if gpiod is None:
-            pytest.skip("python3-gpiod not installed")
-        expected_ops = board_cfg.get("gpio", {}).get("bandwidth", 0)
-        runner = DeviceRunner(
-            board_cfg,
-            "gpio",
-            "gpio_read_bandwidth",
-            requires=[("gpio", "gpio_line_directions")],
-            request=request,
-        )
-        device_ops: dict[str, list[float]] = {}
-        for device_label in self.get_expected_configs(board_cfg):
-
-            def _one(label=device_label) -> None:
-                chip_name = gpio_chips[label]
-                lines = self.expected_gpioinfo(board_cfg, label)
-                gpio_offs = [off for off, line in lines.items() if line["kind"] == "gpio"]
-                if not gpio_offs:
-                    pytest.skip(f"No gpio rows configured for {label}")
-                pin_lines: list[str] = []
-                failed = False
-                for off in gpio_offs:
-                    result = self.measure_read_bw(chip_name, off, self.BW_CYCLES, self.BW_WARMUP)
-                    if result is None:
-                        pin_lines.append(f"{label} line {off}: FAILED: could not request line")
-                        failed = True
-                        continue
-                    *_, line_mean_ops = result
-                    device_ops.setdefault(label, []).append(line_mean_ops)
-                    pin_ok = not expected_ops or line_mean_ops >= expected_ops
-                    pin_lines.append(
-                        self._format_bw_stats(
-                            f"{label} line {off}", result, outcome="PASSED" if pin_ok else "FAILED"
-                        )
-                    )
-                    if not pin_ok:
-                        failed = True
-                if failed:
-                    pytest.fail("\n".join(pin_lines))
-
-            runner.run(device_label, _one, when=device_label in gpio_chips, skip=_DISCOVERY_SKIP)
-
-        for label, vals in device_ops.items():
-            if runner.outcome(label) == PASSED:
-                runner.add_detail(label, self._format_bw_mean(sum(vals) / len(vals), expected_ops))
-        runner.finish()
+        """Read bandwidth for every ``gpio`` row (``gpio.bandwidth`` floor)."""
+        self._run_bandwidth_suite(board_cfg, gpio_chips, request, write=False)

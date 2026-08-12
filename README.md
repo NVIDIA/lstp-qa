@@ -61,7 +61,7 @@ when applicable). When set, discovery always runs, then the selected domain:
 | `gpio` | GPIO |
 | `led` | LED |
 | `i2c` | I2C |
-| `irq` | GPIO, I2C, and IRQ (IRQ tests depend on GPIO direction and I2C `i2cdetect` passing first) |
+| `irq` | GPIO and IRQ (IRQ loopback depends on GPIO direction checks passing first) |
 | `uart` | UART (the whole UART class is omitted when no device has both `console` and `baud` in YAML) |
 | `ipmi` | IPMI module only (no test cases implemented yet) |
 
@@ -104,7 +104,7 @@ sections, as noted in those comments.
 | `test_gpio` | Expected gpiochips, line count/names/directions, output toggle, read/write bandwidth |
 | `test_led` | LED devices from GPIO rows tagged `led`, brightness, timer blink, hardware pattern engine |
 | `test_i2c` | Expected buses, `i2cdetect` (optional strict mode per bus), at24 EEPROM install/read/write, read bandwidth |
-| `test_irq` | GPIO loopback IRQ edges; I2C expander-driven IRQ edges (`gpio.irq_loopback`, `gpio.irq_i2c_expander`) |
+| `test_irq` | GPIO loopback IRQ edges (`gpio.irq_loopback`) |
 | `test_uart` | Loopback bandwidth and overflow recovery when `uart.devices.<name>` defines `console`, `baud`, and the optional `bandwidth` / `overflow` blocks |
 | `test_ipmi` | Placeholder class only — no tests yet |
 | `test_multichannel` | Concurrent I2C, GPIO, and UART bandwidth; each parallel result must meet the solo YAML floor times `multichannel.scaling_factor` |

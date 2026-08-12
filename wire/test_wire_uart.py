@@ -37,7 +37,7 @@ import time
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 import softloop
 from ops import ch0, uart
@@ -244,7 +244,7 @@ class TestUartBreak:
             usable, _ = uart.request_write(wire_transport, cid, softloop.printable(8))
             assert usable == proto.Status.SUCCESS, "channel unusable after NOT_SUPP"
             softloop.clear_line(wire_transport, cid)
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F11: GEN_BREAK returns NOT_SUPP; SADD UART-010 requires "
                 "break generation (hub limitation to be fixed)"
             )
@@ -291,7 +291,7 @@ class TestUartConfig:
             status, _ = ch0.request_write_body(wire_transport, cid, bytes(bad), offset=0)
             after = ch0.read_all_config(wire_transport, cid).config
             if status == proto.Status.SUCCESS or after != orig:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: 5-bit UART data mode accepted / config mutated "
                     f"(status={proto.Status(status).name}, data_bits->{after[4]}); "
                     "SADD UART-004 requires rejection with prior settings preserved"
@@ -360,7 +360,7 @@ class TestUartConfig:
             status, _ = ch0.request_write_body(wire_transport, cid, bytes(bad), offset=0)
             after = ch0.read_all_config(wire_transport, cid).config
             if status == proto.Status.SUCCESS or after != orig:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: invalid UART stop_bits accepted / config mutated "
                     f"(status={proto.Status(status).name}, stop_bits->{after[5]}); "
                     "SADD UART-007 requires LSTP_ERROR and no persistent mutation"
@@ -419,7 +419,7 @@ class TestUartConfig:
             accepted = status == proto.Status.SUCCESS
             ignored = after.flow == baseline
             if accepted and not ignored:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: unsupported UART flow mode "
                     f"{uart.Flow(mode).name} accepted / config mutated "
                     f"(status=SUCCESS, flow->{after.flow}); SADD UART-005 requires "

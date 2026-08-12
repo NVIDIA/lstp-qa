@@ -23,7 +23,7 @@ import time
 import pytest
 
 import helpers
-import deviations
+import _deviations
 import lstp_proto as proto
 from ops import ch0
 
@@ -161,7 +161,7 @@ class TestNegatives:
         try:
             helpers.expect_reject(wire_transport, bad, 0x00)
         except tr.TransportError:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding E4131-11: out-of-range channel id is silently dropped "
                 "(no reject response); host must rely on timeout"
             )
@@ -189,7 +189,7 @@ class TestNegatives:
                 "must never be answered as a successful command"
             )
             _assert_still_synced(wire_transport)
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F14: a sub-header (<4 byte) bulk-OUT is answered with an "
                 f"error response (0x{stray.hex()}); RAS-007 requires a silent discard"
             )
@@ -237,7 +237,7 @@ class TestNegatives:
                 and proto.parse_ch_desc(resp[proto.HEADER_SIZE :]).ch_type == want_type
             )
             if stale_reparse:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F9: the under-length frame re-parsed the previous "
                     "request's stale buffer instead of being rejected "
                     f"(code=0x{hdr.code:02x}); SADD RAS-015/MGMT-009 require "
@@ -314,7 +314,7 @@ class TestNegatives:
             return proto.parse_ch_desc(resp[proto.HEADER_SIZE :]).ch_type == proto.ChannelType.MGMT
 
         if not any(_is_valid_read_reply(r) for r in responses):
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F2: the command following an unsupported cmd in the same "
                 "bulk-OUT was dropped; SADD MGMT-007 requires the N-byte payload "
                 "to be skipped and the next command parsed "
@@ -372,7 +372,7 @@ class TestBulkPacking:
                 assert hdr.is_response and hdr.code == proto.Status.SUCCESS
                 answered += 1
             if answered < 2:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F2: only {answered} of 2 frames packed into one "
                     "bulk-OUT were answered; the remainder is dropped instead "
                     "of being processed"
@@ -432,7 +432,7 @@ class TestBulkPacking:
         # channel descriptor appears only if the overflow packet was executed as
         # our distinct request -> per-USB-packet framing (USB-008 not honored).
         if baseline in responses:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F2: the overflow packet was executed as the planted "
                 "request (per-USB-packet framing); SADD USB-008 requires the "
                 "spanning payload to be reassembled and parsed as one frame "

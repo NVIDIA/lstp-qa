@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Per-target deviation registry.
+# Per-target deviation registry (shared by the driver and wire suites).
 #
-# The suite always asserts SADD-correct behaviour. When a device is seen to
-# deviate, the test does not simply go quiet: it asks this registry whether that
-# deviation is *declared* for the target under test, via the board YAML's
-# ``known_deviations`` section.
+# Lives next to ``board_config.py`` so both suites import the same module. The
+# suite always asserts SADD-correct behaviour. When a device is seen to deviate,
+# the test asks this registry whether that deviation is *declared* for the
+# target under test, via the board YAML's ``known_deviations`` section.
 #
 #   declared    -> xfail, naming the finding. A known, triaged deviation.
 #   undeclared  -> hard failure. Either a new defect, or a target inheriting
@@ -183,6 +183,15 @@ def _finding_id(message: str) -> str:
             f"{message[:120]!r}"
         )
     return found.group(1)
+
+
+def declared_note(fid: str) -> str:
+    """Record *fid* and return its board note, or an empty string if undeclared."""
+    decl = _declared.get(fid)
+    if decl is None:
+        return ""
+    _observed.add(fid)
+    return decl.note or fid
 
 
 def xfail(message: str) -> None:

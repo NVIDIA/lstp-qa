@@ -22,10 +22,11 @@ import time
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 import softloop
 from ops import ch0, gpio, i2c, uart
+from test_gpio import TestGpio
 
 pytestmark = pytest.mark.transport("libusb")
 
@@ -428,7 +429,7 @@ class TestConcurrentMux:
         # test_per_class_latency). Keep the spec-correct assertion and xfail the
         # wire-mux shortfall so the product target stays visible in the tracker.
         shortfalls: list[str] = []
-        gpio_floor = (board_cfg.get("gpio") or {}).get("bandwidth") or 0
+        gpio_floor = TestGpio.min_ops_per_s(board_cfg) if board_cfg else 0
         if "gpio" in results and gpio_floor and results["gpio"] < gpio_floor * scale:
             shortfalls.append(f"GPIO {results['gpio']:.0f} < {gpio_floor} x {scale} ops/s")
         if "i2c" in results and i2c_case and results["i2c"] < i2c_case[1] * scale:
@@ -436,7 +437,7 @@ class TestConcurrentMux:
                 f"I2C {results['i2c']:.0f} < {i2c_case[1]} x {scale} B/s ({i2c_rb}-byte reads)"
             )
         if shortfalls:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F15: wire-mux aggregate per-channel throughput below the "
                 "product floor (single shared bulk pipe, round-trip bound): "
                 f"{shortfalls}; product per-channel bandwidth is validated solo "
@@ -739,7 +740,7 @@ class TestPerfSmoke:
         for _ in range(n):
             gpio.get_value(wire_transport, ch, pin)
         ops_per_s = n / (time.monotonic() - start)
-        floor = ((board_cfg.get("gpio") or {}).get("bandwidth") or 0) if board_cfg else 0
+        floor = TestGpio.min_ops_per_s(board_cfg) if board_cfg else 0
         if floor:
             assert ops_per_s >= floor, (
                 f"GPIO throughput {ops_per_s:.0f} ops/s below board bandwidth floor "

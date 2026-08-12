@@ -22,7 +22,7 @@ import time
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 from _device_results import SUITE, DeviceRunner, has_passed, skip_unless_passed
 from ops import ch0, gpio
@@ -518,7 +518,7 @@ class TestGpioConfigWrite:
                 wire_transport, ch, pin.index, "direction", int(new_dir)
             )
             if status != proto.Status.SUCCESS:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F12: hub rejected the direction WRITE_CONFIG with "
                     f"{proto.Status(status).name}; SADD GPIO-004 requires the "
                     f"direction change to be applied"
@@ -526,7 +526,7 @@ class TestGpioConfigWrite:
             back = gpio.read_gpio_config(wire_transport, ch)
             got = back.pins[pin.index].config.direction
             if got != int(new_dir):
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F12: pin {pin.name}: direction write accepted "
                     f"(LSTP_SUCCESS) but not applied (read back {got}, wrote "
                     f"{int(new_dir)})"
@@ -539,9 +539,9 @@ class TestGpioConfigWrite:
                     time.sleep(_LOOPBACK_SETTLE_S)
                     lvl = gpio.get_value(wire_transport, ch, pin.index)
                     if lvl != level:
-                        deviations.xfail(
-                            f"pin {pin.name}: flipped to OUTPUT but driving {level} "
-                            f"self-reads {lvl} (direction not functionally effective, F12)"
+                        _deviations.xfail(
+                            f"finding F12: pin {pin.name}: flipped to OUTPUT but driving "
+                            f"{level} self-reads {lvl} (direction not functionally effective)"
                         )
             elif functional and new_dir == gpio.Direction.INPUT:
                 lvl = gpio.get_value(wire_transport, ch, pin.index)
@@ -572,12 +572,12 @@ class TestGpioConfigWrite:
                 wire_transport, gpio_channel.ch_id, pin.index, "direction", 0x07
             )
             if status == proto.Status.SUCCESS:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: invalid GPIO direction 0x07 accepted with "
                     "LSTP_SUCCESS; SADD requires rejection"
                 )
             if status == proto.Status.TOO_LARGE:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding F12: hub rejects every config-body write with "
                     "LSTP_TOO_LARGE, so value-level rejection of an invalid "
                     "direction cannot be demonstrated"
@@ -611,7 +611,7 @@ class TestGpioConfigWrite:
             if status in (proto.Status.NOT_SUPP, proto.Status.ERROR):
                 return  # value-level rejection -> SADD-compliant
             if status == proto.Status.TOO_LARGE:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F12: hub rejects the {field} config write with "
                     f"LSTP_TOO_LARGE regardless of value; cannot demonstrate the "
                     f"SADD GPIO-009 reject-or-coerce-to-0 behaviour"
@@ -622,7 +622,7 @@ class TestGpioConfigWrite:
             back = gpio.read_gpio_config(wire_transport, gpio_channel.ch_id)
             got = getattr(back.pins[pin.index].config, field)
             if got != 0:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F12: unsupported {field} accepted and read back "
                     f"{got} (SADD GPIO-009 requires reject or read-back 0)"
                 )
@@ -652,7 +652,7 @@ class TestGpioConfigWrite:
                     wire_transport, gpio_channel.ch_id, pin.index, "input_debounce_time", raw
                 )
                 if status != proto.Status.SUCCESS:
-                    deviations.xfail(
+                    _deviations.xfail(
                         f"finding F12: hub rejected the debounce WRITE_CONFIG with "
                         f"{proto.Status(status).name}; SADD GPIO-010 requires the "
                         f"debounce mapping to be programmable"
@@ -660,7 +660,7 @@ class TestGpioConfigWrite:
                 back = gpio.read_gpio_config(wire_transport, gpio_channel.ch_id)
                 got = back.pins[pin.index].config.input_debounce_time
                 if got == raw and raw != mapped:
-                    deviations.xfail(
+                    _deviations.xfail(
                         f"finding F12: debounce {raw} us stored raw (no "
                         f"{mapped} us mapping); SADD requires floor-to-10 ms"
                     )
@@ -680,7 +680,7 @@ class TestGpioIrq:
         it. Targets that do not declare the deviation still probe normally, which
         is what proves a fix.
         """
-        deviations.unsafe_to_probe(
+        _deviations.unsafe_to_probe(
             "E4131-10",
             "SET_IRQ_CONFIG aimed at the input pin stops the LSTP link: no "
             "response-flagged frame arrives within the 1 s timeout, every later "
@@ -747,7 +747,7 @@ class TestGpioIrq:
                     struct.pack("<HB", pin.index & 0xFFFF, int(gpio.IrqType.NONE)),
                 )
             if accepted == 0:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding F7: SET_IRQ_CONFIG is refused for every trigger type "
                     f"on {pin.name}, so GPIO-013 cannot be satisfied at all"
                 )
@@ -832,7 +832,7 @@ class TestGpioIrq:
                 wire_transport.drain()
 
         if armed == 0:
-            deviations.xfail(
+            _deviations.xfail(
                 f"finding F7: SET_IRQ_CONFIG({irq_name}) is refused on every "
                 "loopback pair, so no trigger can be armed to raise an event"
             )
@@ -891,7 +891,7 @@ class TestGpioIrq:
             try:
                 gpio.set_irq_config(wire_mux, ch, listen.index, gpio.IrqType.BOTH)
             except proto.LstpStatusError as e:
-                deviations.xfail(f"finding F7: SET_IRQ_CONFIG is refused: {e}")
+                _deviations.xfail(f"finding F7: SET_IRQ_CONFIG is refused: {e}")
 
             th = threading.Thread(target=toggler, name="gpio-toggler")
             th.start()
@@ -1086,12 +1086,12 @@ class TestGpioReset:
             # spec-correct assertion and xfail so a firmware that implements 8.9
             # flips this green.
             if status == proto.Status.NOT_SUPP:
-                deviations.xfail(
-                    "SADD 8.9 device reset returns LSTP_NOT_SUPP for every "
+                _deviations.xfail(
+                    "finding F20: SADD 8.9 device reset returns LSTP_NOT_SUPP for every "
                     "encoding of the zero-data MMIO WRITE (header length 0/4, "
                     "offset present or absent) on this hub; MMIO writes are "
                     "unsupported (read-only MMIO, cf. F3), so a soft reset "
-                    "cannot be triggered in-band (finding F20) and GPIO defaults "
+                    "cannot be triggered in-band and GPIO defaults "
                     "cannot be verified over LSTP"
                 )
             assert status == proto.Status.SUCCESS, (

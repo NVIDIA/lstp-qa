@@ -32,6 +32,10 @@ except ImportError:
 class TestUart:
     """UART console loopback vs board YAML."""
 
+    NO_DEVICES = "no uart.devices in board YAML"
+    NO_BANDWIDTH = "no uart.bandwidth in board YAML"
+    NO_OVERFLOW = "no uart.overflow in board YAML"
+
     HELLO_MSG = b"hello world\r\n"
     MAX_DRIVER_PAYLOAD_BYTES = 508
     PAYLOAD_SEED = 0xC0FFEE
@@ -367,22 +371,26 @@ class TestUart:
             ser.close()
 
     # ------------------------- UART Tests -------------------------
-
     def test_uart_loopback_bandwidth(self, board_cfg, uart_devices, request) -> None:
         """Each ``uart.bandwidth`` case must meet effective wire bps with validated echo."""
         labels = self.get_loopback_device_labels(board_cfg)
         if not labels:
-            pytest.skip("No uart loopback devices configured")
+            pytest.skip(self.NO_DEVICES)
         if serial is None:
             pytest.skip("pyserial not installed")
 
-        runner = DeviceRunner(board_cfg, "uart", "uart_loopback_bandwidth", request=request)
+        runner = DeviceRunner(
+            board_cfg,
+            "uart",
+            "uart_loopback_bandwidth",
+            skip=self.NO_DEVICES,
+            finding="F23",
+            request=request,
+        )
         for device_label in labels:
             bw_cfg = self.parse_bandwidth_cfg(board_cfg, device_label)
             if bw_cfg is None:
-                runner.run(
-                    device_label, lambda: None, when=False, skip="No uart.bandwidth configured"
-                )
+                runner.run(device_label, lambda: None, when=False, skip=self.NO_BANDWIDTH)
                 continue
 
             for payload_bytes, min_bps in bw_cfg["cases"]:
@@ -398,7 +406,9 @@ class TestUart:
                     loopback = self.get_loopback_cfg(board_cfg, label)
                     console = loopback["console"]
                     baud = loopback["baud"]
-                    discovered = uart_devices[label]
+                    discovered = uart_devices.get(label)
+                    if discovered is None:
+                        pytest.fail(f"UART device not discovered for {label}")
                     console_name = os.path.basename(console)
                     if discovered not in (console, console_name):
                         pytest.fail(
@@ -426,11 +436,13 @@ class TestUart:
         """Spam writes without reading; UART must still answer a hello-world."""
         labels = self.get_loopback_device_labels(board_cfg)
         if not labels:
-            pytest.skip("No uart loopback devices configured")
+            pytest.skip(self.NO_DEVICES)
         if serial is None:
             pytest.skip("pyserial not installed")
 
-        runner = DeviceRunner(board_cfg, "uart", "uart_overflow", request=request)
+        runner = DeviceRunner(
+            board_cfg, "uart", "uart_overflow", skip=self.NO_DEVICES, finding="F23", request=request
+        )
         for device_label in labels:
             ov_cfg = self.parse_overflow_cfg(board_cfg, device_label)
 
@@ -438,7 +450,9 @@ class TestUart:
                 loopback = self.get_loopback_cfg(board_cfg, label)
                 console = loopback["console"]
                 baud = loopback["baud"]
-                discovered = uart_devices[label]
+                discovered = uart_devices.get(label)
+                if discovered is None:
+                    pytest.fail(f"UART device not discovered for {label}")
                 console_name = os.path.basename(console)
                 if discovered not in (console, console_name):
                     pytest.fail(
@@ -455,7 +469,5 @@ class TestUart:
                 err = self.console_loopback(console, baud, self.HELLO_MSG)
                 assert err is None, f"UART not responsive after overflow spam on {console!r}: {err}"
 
-            runner.run(
-                device_label, _one, when=ov_cfg is not None, skip="No uart.overflow configured"
-            )
+            runner.run(device_label, _one, when=ov_cfg is not None, skip=self.NO_OVERFLOW)
         runner.finish()

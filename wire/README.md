@@ -102,7 +102,7 @@ Tests that exist in both a fast and a full form are parametrized `[smoke]` and
 
 The suite **always asserts specification-correct behaviour**. It never softens an
 assertion because a particular part misbehaves. Instead, when a test observes a
-deviation it consults a per-target registry ([`deviations.py`](deviations.py)) to
+deviation it consults a per-target registry ([`../_deviations.py`](../_deviations.py)) to
 decide the verdict:
 
 | Situation | Verdict |
@@ -180,7 +180,7 @@ so the test goes green and any regression fails loudly again.
 
 **Observing a deviation damages the device.** Some defects cannot be probed
 safely — a flag toggle that wedges a bus, or a command that hangs the firmware
-until a power cycle. Those sites call `deviations.unsafe_to_probe(fid, ...)`,
+until a power cycle. Those sites call `_deviations.unsafe_to_probe(fid, ...)`,
 which xfails without issuing the damaging request when the target declares the
 finding, and otherwise lets the real check run so a fixed part can prove it.
 
@@ -225,7 +225,8 @@ per-part expectations live in one file rather than in the tests.
   responses from unsolicited events for concurrency tests.
 - [`softloop.py`](softloop.py) — safe UART exchange against a console peer, for
   rigs with no true hardware loopback.
-- [`deviations.py`](deviations.py) — the per-target deviation registry.
+- [`../_deviations.py`](../_deviations.py) — the per-target deviation registry
+  (shared with the driver suite).
 - [`conftest.py`](conftest.py) — CLI options, session fixtures, safety gates, and
   the deviation ledger.
 
@@ -241,9 +242,9 @@ Same rules as the parent suite: [PEP 8](https://peps.python.org/pep-0008/) with 
 ## Layout
 
 ```text
+../_deviations.py           # per-target deviation registry (shared with driver suite)
 wire/
 ├── conftest.py            # CLI options, fixtures, safety gates, deviation ledger
-├── deviations.py          # per-target deviation registry
 ├── transport.py           # L1 host USB transport (libusb)
 ├── lstp_proto.py          # L0 framing, status codes, constants
 ├── ops/                   # L2 per-subsystem operations

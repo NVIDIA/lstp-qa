@@ -22,6 +22,7 @@ import threading
 
 import pytest
 
+import _deviations
 from _device_results import test_message
 from test_gpio import TestGpio
 from test_i2c import TestI2c
@@ -67,7 +68,7 @@ class TestMultichannel:
 
     @classmethod
     def _has_gpio_lines(cls, board_cfg: dict) -> bool:
-        for label in TestGpio.get_expected_configs(board_cfg):
+        for label in board_cfg.get("gpio", {}).get("devices", {}) or {}:
             lines = TestGpio.expected_gpioinfo(board_cfg, label)
             if any(line["kind"] == "gpio" for line in lines.values()):
                 return True
@@ -76,14 +77,8 @@ class TestMultichannel:
     @classmethod
     def _gpio_bw_offsets(cls, board_cfg: dict, label: str) -> tuple[list[int], list[int]]:
         """Return write/read offsets for bandwidth (``gpio`` rows only, like solo tests)."""
-        lines = TestGpio.expected_gpioinfo(board_cfg, label)
-        write_offs = [
-            off
-            for off, line in lines.items()
-            if line["kind"] == "gpio" and line["direction"] == "output"
-        ]
-        read_offs = [off for off, line in lines.items() if line["kind"] == "gpio"]
-        return write_offs, read_offs
+        pins = TestGpio.chip_pins(board_cfg, label)
+        return pins["outputs"], pins["gpio"]
 
     @classmethod
     def _has_uart_bandwidth(cls, board_cfg: dict) -> bool:
@@ -125,9 +120,9 @@ class TestMultichannel:
 
     @classmethod
     def _gpio_sweep(cls, board_cfg: dict, gpio_chips: dict[str, str]) -> dict[str, dict]:
-        """Measure ``gpio`` row bandwidth via :meth:`TestGpio.measure_*_bw` (skip ``led`` rows)."""
+        """Measure ``gpio`` row bandwidth via :meth:`TestGpio.measure_bw` (skip ``led`` rows)."""
         results: dict[str, dict] = {}
-        devices = TestGpio.get_expected_configs(board_cfg)
+        devices = board_cfg.get("gpio", {}).get("devices", {}) or {}
         for label, cfg in devices.items():
             if not cfg:
                 continue
@@ -155,8 +150,8 @@ class TestMultichannel:
                     }
                 continue
             for off in write_offs:
-                stats = TestGpio.measure_write_bw(
-                    chip_name, off, TestGpio.BW_CYCLES, TestGpio.BW_WARMUP
+                stats = TestGpio.measure_bw(
+                    chip_name, off, TestGpio.BW_CYCLES, TestGpio.BW_WARMUP, write=True
                 )
                 key = cls._gpio_key(label, "write", off)
                 results[key] = {
@@ -166,8 +161,8 @@ class TestMultichannel:
                     "chip": label,
                 }
             for off in read_offs:
-                stats = TestGpio.measure_read_bw(
-                    chip_name, off, TestGpio.BW_CYCLES, TestGpio.BW_WARMUP
+                stats = TestGpio.measure_bw(
+                    chip_name, off, TestGpio.BW_CYCLES, TestGpio.BW_WARMUP, write=False
                 )
                 key = cls._gpio_key(label, "read", off)
                 results[key] = {
@@ -522,7 +517,7 @@ class TestMultichannel:
             if stats is None:
                 failures.append(f"GPIO {kind} {label}: measurement failed")
                 continue
-            line = TestGpio._format_bw_summary(label, stats)
+            line = TestGpio._format_mean_ops(stats[4], label)
             if kind == "write":
                 by_chip_write.setdefault(chip, []).append(line)
             else:
@@ -560,7 +555,13 @@ class TestMultichannel:
         gpio_read = sorted(by_chip_read.items())
 
         if failures:
-            assert not failures, self._failure_block(
+            block = self._failure_block(
                 factor, failures, i2c_lines, gpio_write, gpio_read, uart_lines, failed_lines
             )
+            if reason := _deviations.declared_note("F24"):
+                # An xfailed item has no FAILURES section, so attach the same
+                # block under the result line instead.
+                test_message(request, details=block.splitlines())
+                pytest.xfail(reason)
+            assert not failures, block
         self._report(request, factor, i2c_lines, gpio_write, gpio_read, uart_lines)

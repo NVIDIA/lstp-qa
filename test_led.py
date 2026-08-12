@@ -50,24 +50,30 @@ class TestLed:
     REPEAT_FOREVER = "-1"  # ledtrig-pattern ABI: -1 means play forever
     ERR_EINVAL = "Invalid argument"  # kernel-side rejection (e.g. repeat_store)
     ERR_EOPNOTSUPP = "Operation not supported"  # firmware rejection via lstp_led_set_pattern
-    NO_LEDS = "No LEDs configured in board YAML"
+    NO_DEVICES = "no LEDs in board YAML"
 
     @classmethod
     def get_expected_configs(cls, cfg: dict) -> dict:
         """Return LED devices and pattern-engine settings from ``gpio`` board config."""
-        devices: list[str] = []
-        for rows in TestGpio.get_expected_configs(cfg).values():
-            for entry in rows.values():
-                if len(entry) == 2 and str(entry[1]).strip().lower() == "led":
-                    devices.append(entry[0])
         gpio = cfg.get("gpio", {}) or {}
         tick_ms = int(gpio.get("led_tick_period_ms", 5))
-        result = {"led_devices": {name: {} for name in devices}}
-        result["led_tick_period_ms"] = tick_ms
-        result["led_max_steps"] = int(gpio.get("led_max_steps", 8))
-        result["on_grid_ms"] = tick_ms * cls.ON_GRID_TICKS
-        result["off_grid_ms"] = tick_ms + cls.OFF_GRID_OFFSET_MS
-        return result
+        return {
+            "led_devices": {name: {} for name in cls.led_line_map(cfg)},
+            "led_tick_period_ms": tick_ms,
+            "led_max_steps": int(gpio.get("led_max_steps", 8)),
+            "on_grid_ms": tick_ms * cls.ON_GRID_TICKS,
+            "off_grid_ms": tick_ms + cls.OFF_GRID_OFFSET_MS,
+        }
+
+    @classmethod
+    def led_line_map(cls, cfg: dict) -> dict[str, tuple[str, int]]:
+        """Map LED sysfs name -> ``(gpio_chip_label, line_offset)`` from YAML ``led`` rows."""
+        mapping: dict[str, tuple[str, int]] = {}
+        for chip_label, lines in cfg["_gpio"]["expected_info"].items():
+            for offset, line in lines.items():
+                if line["kind"] == "led":
+                    mapping[line["name"]] = (chip_label, offset)
+        return mapping
 
     @classmethod
     def try_request_line(cls, chip_name: str, offset: int) -> int | None:
@@ -104,7 +110,7 @@ class TestLed:
         try:
             _priv.sudo_run(["modprobe", "ledtrig-pattern"])
         except (PermissionError, subprocess.CalledProcessError) as e:
-            pytest.skip(f"Cannot modprobe ledtrig-pattern: {e}")
+            pytest.skip(f"cannot modprobe ledtrig-pattern: {e}")
 
     @classmethod
     def select_trigger_for_all(cls, leds: list[str], trigger: str) -> None:
@@ -255,18 +261,6 @@ class TestLed:
             led_devices, cases, "hw_pattern", "[time_ms]", f"repeat={self.REPEAT_FOREVER}"
         )
 
-    # ------------------------- LED Tests -------------------------
-
-    @classmethod
-    def led_line_map(cls, cfg: dict) -> dict[str, tuple[str, int]]:
-        """Map LED sysfs name -> ``(gpio_chip_label, line_offset)``."""
-        mapping: dict[str, tuple[str, int]] = {}
-        for chip_label, rows in TestGpio.get_expected_configs(cfg).items():
-            for off, entry in rows.items():
-                if len(entry) == 2 and str(entry[1]).strip().lower() == "led":
-                    mapping[entry[0]] = (chip_label, int(off))
-        return mapping
-
     def _run_each_led(
         self,
         board_cfg,
@@ -282,12 +276,14 @@ class TestLed:
             "led",
             test_name,
             requires=None if not led_names else requires,
-            skip=self.NO_LEDS,
+            skip=self.NO_DEVICES,
             request=request,
         )
         for name in led_names:
             runner.run(name, lambda n=name: fn(n))
         return runner
+
+    # ------------------------- LED Tests -------------------------
 
     def test_led_devices_created(self, board_cfg, usb_sysfs, led_devices, request) -> None:
         """Verify every configured ``led`` row under USB and class LED sysfs.
@@ -296,7 +292,7 @@ class TestLed:
         ``/sys/class/leds/<name>``; pin names are checked on the gpiochip separately.
         """
         runner = DeviceRunner(
-            board_cfg, "led", "led_devices_created", skip=self.NO_LEDS, request=request
+            board_cfg, "led", "led_devices_created", skip=self.NO_DEVICES, request=request
         )
         if not led_devices:
             runner.finish()

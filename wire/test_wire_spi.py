@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 from ops import ch0, spi
 
@@ -201,7 +201,7 @@ class TestSpiNegatives:
             )
         except Exception as e:
             wire_transport.drain()
-            deviations.xfail(
+            _deviations.xfail(
                 f"finding E4131-9: undefined SPI opcode 0x07 produced no response at "
                 f"all ({type(e).__name__}); LSTP requires an LSTP_NOT_SUPP reply"
             )
@@ -222,7 +222,7 @@ class TestSpiNegatives:
             )
         except Exception as e:
             wire_transport.drain()
-            deviations.xfail(
+            _deviations.xfail(
                 f"finding E4131-9: POSTED_WRITE (opcode 0x04) produced no response at "
                 f"all ({type(e).__name__}); LSTP requires every request to be "
                 "answered, with LSTP_NOT_SUPP when the opcode is not implemented"

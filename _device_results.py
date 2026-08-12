@@ -13,6 +13,8 @@ from collections.abc import Callable
 
 import pytest
 
+import _deviations
+
 PASSED = "passed"
 FAILED = "failed"
 SKIPPED = "skipped"
@@ -87,15 +89,21 @@ class DeviceRunner:
         requires: list[Require] | None = None,
         requires_all: list[RequireAll] | None = None,
         skip: str | None = None,
+        finding: str = "",
         request=None,
     ) -> None:
-        """Track outcomes for one suite test; optional same/parent/all-device deps."""
+        """Track outcomes for one suite test; optional same/parent/all-device deps.
+
+        *finding* is a deviation id: a failing aggregate is XFAIL on a board that
+        declares it, and fails as usual on one that does not.
+        """
         self.board_cfg = board_cfg
         self.suite = suite
         self.test = test
         self.requires = requires or []
         self.requires_all = requires_all or []
         self.skip_message = skip
+        self.finding = finding
         self.request = request
         self._devices: dict[str, dict] = {}
         self._details: dict[str, list[str]] = {}
@@ -184,6 +192,9 @@ class DeviceRunner:
             return [f"{line}: {extra}" if extra else line]
         if outcome == FAILED:
             detail_lines = [line for line in detail.splitlines() if line.strip()]
+            if detail_lines and detail_lines[0].startswith("expected >="):
+                label = f"{label} ({detail_lines[0]})"
+                detail_lines = detail_lines[1:]
             if len(detail_lines) == 1:
                 return [f"{label}: FAILED: {detail_lines[0]}"]
             if detail_lines:
@@ -223,11 +234,16 @@ class DeviceRunner:
         shared_skip = all(o == SKIPPED for o in outcomes) and (
             collapsed is not None or len(self._devices) <= 1
         )
-        full_breakdown = "\n".join(self._report_lines(breakdown=True))
+        breakdown_lines = self._report_lines(breakdown=True)
 
         if FAILED in outcomes:
+            if self.finding and (reason := _deviations.declared_note(self.finding)):
+                # An xfailed item has no FAILURES section, so attach the same
+                # per-device breakdown under the result line instead.
+                self._attach_details(breakdown_lines)
+                pytest.xfail(reason)
             # Live header: bare FAILED only. Full per-device dump goes in FAILURES.
-            pytest.fail(full_breakdown or "failed")
+            pytest.fail("\n".join(breakdown_lines) or "failed")
         if SKIPPED in outcomes and not shared_skip:
             self._attach_details(self._report_lines(breakdown=True))
         elif self._details:

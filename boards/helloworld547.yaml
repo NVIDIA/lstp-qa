@@ -47,7 +47,6 @@ spi:
 #  devices:            chip_label -> offset -> [line_name, input|output|led]
 #  bandwidth:          expected_bandwidth (ops/s)
 #  irq_loopback:       chip_label -> {test_id: [drive, listen]}
-#  irq_i2c_expander:   chip_label -> {test_id: {...}} (driver: any entry fails; not implemented)
 #  led_tick_period_ms: LedTickPeriodMs (firmware engine grid)
 #  led_max_steps:      LedMaxStepsPerPattern (firmware-side cap)
 gpio:
@@ -57,7 +56,6 @@ gpio:
       1: [GPIO_INT, input]
   bandwidth: 0
   irq_loopback: {}
-  irq_i2c_expander: {}
   led_tick_period_ms: 5
   led_max_steps: 8
 

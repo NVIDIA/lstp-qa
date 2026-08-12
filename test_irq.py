@@ -1,14 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# GPIO IRQ tests (loopback and I2C expander stimulus).
+# GPIO IRQ tests (loopback stimulus).
 #
 # Board config: ``gpio`` section in boards/<board>.yaml
-#   irq_loopback:     chip_label -> {test_id: [drive, listen]}
-#   irq_i2c_expander: chip_label -> {test_id: {...}} (NOT IMPLEMENTED; any entry fails)
+#   irq_loopback: chip_label -> {test_id: [drive, listen]}
 #
-# Requires GPIO enumeration and I2C ``i2cdetect`` to pass first (full run or
-# ``--suite irq``, which also runs the GPIO and I2C suites as prerequisites).
+# Requires GPIO enumeration to pass first (full run or ``--suite irq``, which
+# also runs the GPIO suite as a prerequisite).
 #
 # Usage: --suite irq
 
@@ -27,21 +26,19 @@ try:
 except ImportError:
     gpiod = None
 
-_DISCOVERY_SKIP = "device not discovered (see test_expected_gpiochips)"
-
 
 class TestIrq:
     """GPIO edge IRQ tests; configuration lives under ``gpio.irq_*``."""
+
+    NO_LOOPBACK_PAIRS = "no gpio.irq_loopback pairs in board YAML"
+    DISCOVERY_SKIP = TestGpio.DISCOVERY_SKIP
 
     IRQ_TIMEOUT_S = 1.0  # USB round-trip; edge events are not instant
 
     @classmethod
     def get_expected_configs(cls, cfg: dict) -> dict:
-        """Return chip labels that declare ``irq_loopback`` or ``irq_i2c_expander``."""
-        gpio = cfg.get("gpio", {})
-        labels: set[str] = set()
-        for key in ("irq_loopback", "irq_i2c_expander"):
-            labels.update((gpio.get(key) or {}).keys())
+        """Return chip labels that declare ``irq_loopback``."""
+        labels = (cfg.get("gpio", {}).get("irq_loopback") or {}).keys()
         return {label: {} for label in sorted(labels)}
 
     @classmethod
@@ -110,14 +107,14 @@ class TestIrq:
             pytest.skip("python3-gpiod not installed")
         labels = sorted((board_cfg.get("gpio", {}).get("irq_loopback") or {}).keys())
         if not labels:
-            pytest.skip("No irq_loopback configured")
+            pytest.skip(self.NO_LOOPBACK_PAIRS)
 
         runner = DeviceRunner(
             board_cfg,
             "irq",
             "irq_loopback",
             requires=[("gpio", "gpio_line_directions")],
-            requires_all=[("i2c", "i2cdetect_expected_addresses")],
+            skip=self.NO_LOOPBACK_PAIRS,
             request=request,
         )
 
@@ -125,7 +122,7 @@ class TestIrq:
             pairs = board_cfg.get("gpio", {}).get("irq_loopback", {}).get(device_label, {})
 
             def _one(label=device_label, pair_map=pairs) -> None:
-                dev_cfg = TestGpio.get_expected_configs(board_cfg).get(label, {})
+                dev_cfg = board_cfg.get("gpio", {}).get("devices", {}).get(label, {})
                 chip_name = gpio_chips[label]
                 failures: list[str] = []
                 for test_id, pair in pair_map.items():
@@ -146,44 +143,9 @@ class TestIrq:
                 _one,
                 when=device_label in gpio_chips and bool(pairs),
                 skip=(
-                    _DISCOVERY_SKIP
+                    self.DISCOVERY_SKIP
                     if device_label not in gpio_chips
-                    else "No IRQ loopback pairs configured"
-                ),
-            )
-        runner.finish()
-
-    def test_irq_i2c_expander(self, board_cfg, gpio_chips, request) -> None:
-        """I2C I/O expander IRQ stimulus is not implemented yet; fail if configured."""
-        labels = sorted((board_cfg.get("gpio", {}).get("irq_i2c_expander") or {}).keys())
-        if not labels:
-            pytest.skip("No irq_i2c_expander configured")
-
-        runner = DeviceRunner(
-            board_cfg,
-            "irq",
-            "irq_i2c_expander",
-            requires=[("gpio", "gpio_line_directions")],
-            requires_all=[("i2c", "i2cdetect_expected_addresses")],
-            request=request,
-        )
-
-        for device_label in labels:
-            expander = board_cfg.get("gpio", {}).get("irq_i2c_expander", {}).get(device_label, {})
-
-            def _one(exp=expander) -> None:
-                pytest.fail(
-                    f"I2C I/O expander IRQ test not implemented yet (configured ids: {sorted(exp)})"
-                )
-
-            runner.run(
-                device_label,
-                _one,
-                when=device_label in gpio_chips and bool(expander),
-                skip=(
-                    _DISCOVERY_SKIP
-                    if device_label not in gpio_chips
-                    else "No I2C expander IRQ config"
+                    else self.NO_LOOPBACK_PAIRS
                 ),
             )
         runner.finish()

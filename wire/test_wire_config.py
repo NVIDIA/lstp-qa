@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-import deviations
+import _deviations
 import lstp_proto as proto
 import softloop
 from ops import ch0, gpio, uart
@@ -96,7 +96,7 @@ class TestReadConfig:
         for _ in range(2):
             status, body = ch0.request_read_config(wire_transport, 0, clen + 0x1000, 16)
             if status == proto.Status.SUCCESS and body:
-                deviations.xfail(
+                _deviations.xfail(
                     "finding E4131-1: an out-of-range ch0 READ_CONFIG offset is neither "
                     f"trimmed nor rejected -- offset {clen + 0x1000} answered "
                     f"SUCCESS with {len(body)} byte(s), so the offset field is not "
@@ -136,7 +136,7 @@ class TestReadConfig:
         sliced = ch0.read_config(wire_transport, ch.ch_id, offset, length).config
         expected = full[offset : offset + length]
         if sliced != expected and sliced == full[: len(sliced)]:
-            deviations.xfail(
+            _deviations.xfail(
                 f"finding E4131-1: ch{ch.ch_id} READ_CONFIG at offset {offset} replied "
                 "with the config from offset 0, so the offset field is ignored "
                 "rather than applied"
@@ -196,7 +196,7 @@ class TestReadConfig:
                 for _ in range(2):
                     status, body = ch0.request_read_config(wire_transport, ch_id, offset, 8)
                     if status not in reject:
-                        deviations.xfail(
+                        _deviations.xfail(
                             f"finding E4131-1: ch{ch_id} accepted out-of-range "
                             f"READ_CONFIG offset {offset} (status {status!r}, "
                             f"{len(body)} byte(s)) instead of rejecting it"
@@ -228,7 +228,7 @@ class TestReadConfig:
         a = ch0.read_config(wire_transport, target.ch_id, 0, half).config
         b = ch0.read_config(wire_transport, target.ch_id, half, len(whole) - half).config
         if a + b != whole and b[: len(a)] == a:
-            deviations.xfail(
+            _deviations.xfail(
                 f"finding E4131-1: ch{target.ch_id} slice at offset {half} replayed the "
                 "leading bytes instead of continuing, so chunked reads cannot "
                 "reassemble a config larger than one response"
@@ -284,7 +284,7 @@ class TestConfigMode:
             for mode in (proto.ConfigMode.VOLATILE, proto.ConfigMode.NON_VOLATILE):
                 status = ch0.write_config_mode(wire_transport, mode)
                 if status == proto.Status.NOT_SUPP:
-                    deviations.xfail(
+                    _deviations.xfail(
                         f"finding E4131-3: WRITE_CONFIG_MODE({mode.name}) answers "
                         "NOT_SUPP -- the part offers no to-RAM config mode, so every "
                         "config write necessarily targets non-volatile storage"
@@ -397,7 +397,7 @@ class TestWriteConfig:
                         raise_on_error=False,
                     )
         if stored:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F17: reserved channel-flag bit stored verbatim on "
                 f"channels {', '.join(stored)}; SADD RAS-010 requires reserved "
                 "bits be ignored (masked) or the write rejected"
@@ -493,7 +493,7 @@ class TestWriteConfig:
                 else:
                     ack_dropped.append(ch.type_name)
         if ack_dropped:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F12: a partial (nonzero-offset) config-body write is "
                 f"answered LSTP_SUCCESS but does not latch on channels "
                 f"{', '.join(ack_dropped)} (neighbours preserved); SADD CFG-009 "
@@ -562,7 +562,7 @@ class TestWriteConfig:
                         f"{proto.Status(status).name}"
                     )
         if accepted:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F12: oversized WRITE_CONFIG accepted on channels "
                 f"{', '.join(accepted)}; SADD CFG-005/008 require an over-region "
                 "body be rejected"
@@ -609,7 +609,7 @@ class TestWriteConfig:
                         f"end@{n}={proto.Status(off).name})"
                     )
         if not_enforced:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F12: config-region size boundary not enforced on channels "
                 f"{', '.join(not_enforced)}; SADD CFG-008 requires oversized / "
                 "out-of-region writes be rejected"
@@ -662,7 +662,7 @@ class TestWriteConfig:
             restored = ch0.discover(wire_transport)
         assert restored.num_channels >= 1, "ch0 discovery not restored after malformed write"
         if status == proto.Status.SUCCESS:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F6: ch0 accepted a malformed/zero descriptor write "
                 "(blanks the management interface); SADD requires rejection"
             )
@@ -738,7 +738,7 @@ class TestWriteConfig:
         # baseline among the responses means the trailing request was re-parsed
         # from the overflow packet and executed as if sent on its own.
         if baseline in responses:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F1: the request injected into the overflow packet was "
                 "re-parsed and executed as a separate frame; SADD RAS-015/CFG-008 "
                 "require the oversized frame to be rejected as one unit "
@@ -790,7 +790,7 @@ class TestChannelEnable:
         if ch is None:
             pytest.skip(f"no {ch_type.name} channel on this layout")
         if ch_type == proto.ChannelType.I2C:
-            deviations.unsafe_to_probe(
+            _deviations.unsafe_to_probe(
                 "F18",
                 "toggling the I2C ENABLE flag (clear then restore, even in VOLATILE) "
                 "kills the I2C data path -- config reads still report the channel "
@@ -866,7 +866,7 @@ class TestChannelEnable:
         assert after.desc.ch_type == before.desc.ch_type
         assert after.desc.ch_name == before.desc.ch_name
         if disabled_read_deviation:
-            deviations.xfail(
+            _deviations.xfail(
                 "finding F19: a disabled channel's ch0 config read returns "
                 "LSTP_ERROR instead of a readable ENABLE=0 descriptor, so the host "
                 "cannot identify a disabled channel by name/type. The disable itself "
@@ -890,7 +890,7 @@ class TestChannelEnable:
         if ch_type == proto.ChannelType.MMIO:
             pytest.skip("MMIO config is read-only (F3); the channel cannot be disabled")
         if ch_type == proto.ChannelType.I2C:
-            deviations.unsafe_to_probe(
+            _deviations.unsafe_to_probe(
                 "F18",
                 "on I2C the ENABLE flag write itself corrupts the data path -- "
                 "clearing ENABLE (to reach this disabled-I/O check) already wedges "
@@ -981,7 +981,7 @@ class TestServiceability:
             # The link must stay synced after every reserved opcode.
             res = ch0.read_config(wire_transport, 0, 0, proto.READ_CONFIG_MAX)
             if res.desc.ch_type != proto.ChannelType.MGMT:
-                deviations.xfail(
+                _deviations.xfail(
                     f"finding E4131-4: reserved ch0 opcode 0x{cmd:02X} desynced the "
                     f"management link -- the next READ_CONFIG came back as "
                     f"ch_type {res.desc.ch_type!r} instead of MGMT"
