@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Single style config for ./style/format and ./style/lint (ruff).
+# 100-column limit; deterministic Black-compatible layout.
+line-length = 100
+exclude = [".venv", "archive"]
+
+[format]
+# Prefer a single line, or a short wrapped form, over one-arg-per-line.
+skip-magic-trailing-comma = true
+
+[lint]
+# pycodestyle error + warning codes. (W503 is not a ruff rule; E203 is
+# preview-only and left off so it cannot fight the formatter's slice spacing.)
+select = ["E", "W"]

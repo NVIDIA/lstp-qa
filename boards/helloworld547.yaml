@@ -1,0 +1,90 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Board configuration for HELLOWORLD547 LSTP QA tests.
+#
+# OpenSMA reference board:
+# https://github.com/NVIDIA/OpenSMA/tree/vr_sma/src/boards/mcxn547helloworld
+#
+# Usage: --board HELLOWORLD547
+#
+# Important notes:
+# Do not change or delete any of the sections below
+# If no value is set for a section, use the appropriate empty value for its type:
+#   Lists:   []   E.g. spi: []
+#   Dicts:   {}   E.g. devices: {}
+#   Numbers: 0    E.g. expected: 0
+
+# LSTP firmware interface name (dmesg ``device ... discovered``); must match
+# ``<usb>/lstp/name`` from the driver.
+device_name: MCU
+
+# Golden USB bcdDevice (firmware/revision trace) of the programmed image; 0 skips.
+expected_bcd_device: 0
+
+# Deviations from the SADD contract (wire suite only); {} means none declared.
+known_deviations: {}
+
+# Init / discovery: expected child-devices under the LSTP USB interface
+init:
+  spi: [MCU_SPI]
+  gpio: [MCU_GPIO]
+  i2c: [MCU_I2C]
+  uart: [MCU_UART]
+  ipmi: [MCU_SSIF]
+  mmio: []
+
+# SPI
+#  devices:   channel_name -> [cs_count, clock_speed_hz, spi_mode]
+#  spi_flash: channel_name -> {cs: [flash_type, [jedec_id], size, start_addr]}
+#  bandwidth: expected_bandwidth (ops/s)
+spi:
+  devices:
+    MCU_SPI: [2, 24000000, 0]
+  spi_flash: {}
+
+# GPIO
+#  devices:            chip_label -> offset -> [line_name, input|output|led]
+#  bandwidth:          expected_bandwidth (ops/s)
+#  irq_loopback:       chip_label -> {test_id: [drive, listen]}
+#  led_tick_period_ms: LedTickPeriodMs (firmware engine grid)
+#  led_max_steps:      LedMaxStepsPerPattern (firmware-side cap)
+gpio:
+  devices:
+    MCU_GPIO:
+      0: [GPIO_LED, output]
+      1: [GPIO_INT, input]
+  bandwidth: 0
+  irq_loopback: {}
+  led_tick_period_ms: 5
+  led_max_steps: 8
+
+# I2C
+#  devices:            bus_name -> [7-bit addresses]
+#  fail_on_unexpected: bus_name -> bool; fail i2cdetect on extra addresses
+#  i2c_eeprom:         bus_name -> {addr: [eeprom_type, size]}
+#  bandwidth:          bus_name -> {addr, cases: [[read_bytes, min_mean_bps], ...]}; {} skips
+i2c:
+  devices:
+    MCU_I2C: []
+  fail_on_unexpected: {}
+  i2c_eeprom: {}
+  bandwidth: {}
+
+# UART
+#  devices: channel_name -> {}
+uart:
+  devices:
+    MCU_UART: {}
+
+# IPMI
+#  devices: channel_name -> {}
+ipmi:
+  devices:
+    MCU_SSIF: {}
+
+# Multichannel
+#  scaling_factor: parallel must reach this fraction of i2c.bandwidth / gpio.bandwidth
+#    floors while both run together; 0 skips.
+multichannel:
+  scaling_factor: 0
