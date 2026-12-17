@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# The lower bounds are what the suite needs: conftest.py uses `@pytest.hookimpl(wrapper=True)`
+# (new-style hook wrappers, pluggy 1.2 or newer, which pytest 8 requires).  The upper bounds are
+# the next major version after the one the suite was last run with (pytest 9.2, PyYAML 6.0), so a
+# new major release is tried on purpose and not by a CI run that changed nothing.
+pytest>=8.0,<10
+PyYAML>=6.0,<7
+pyusb>=1.2,<2

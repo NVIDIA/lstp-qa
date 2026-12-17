@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub whose GPIO channel sends Interrupt Notify Datagram (command 5), over an
+# Interrupt IN endpoint of 11 bytes.
+#
+# It runs TS-WIRE-GPIO-030, 031 and 047 and TS-WIRE-USB-012: they need a Device that does not wait
+# for an acknowledgement, and (031, 012) more interrupt pins than one 11-byte transfer holds.  A
+# transfer names (11 - 5) // 2 = 3 pins.  The tests that drive the lab's pins get at least four
+# even while the I2C controller and the UART are enabled and take GPIO 7, 8, 10 and 11 away (GPIO
+# 1, 3, 5 and 9; GPIO 12 is SMBALERT# and has no lab wire), so their notification is always split;
+# with the two pads free it names six pins and splits in two transfers.  The driver loopback needs
+# a wire to each pin it drives, so two more inputs get a wire.
+# Run it with: pytest wire driver --simulator --device simulator_datagram
+
+extends: simulator_usb_hub
+usb_hub: false
+
+usb:
+  product: OBMF-ICP USBIP Simulator (datagram)
+  interrupt_out: 64               # the endpoint is there, though a datagram is not answered
+  interrupt_in: 11                # a transfer holds (11 - 5) // 2 = 3 pins, fewer than the 4 the lab always drives
+
+channels:
+  - name: HUB_GPIO
+    datagram_notify: true         # Interrupt Notify Datagram (command 5), no acknowledgement
+    loopback:                     # the four wires of the default hub, and two more
+      - {output: 0, input: 1}
+      - {output: 2, input: 3}
+      - {output: 4, input: 5}
+      - {output: 6, input: 9}
+      - {output: 8, input: 7}
+      - {output: 10, input: 11}

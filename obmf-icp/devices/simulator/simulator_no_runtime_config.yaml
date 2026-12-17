@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub without runtime configuration support.
+#
+# CONFIG_STATUS RUNTIME_CONFIG_SUPPORTED reads 0: once every channel is committed, writes and
+# applies are ignored whatever CONFIG_CONTROL bit 0 says.  It runs TS-WIRE-CFG-022.
+# Run it with: pytest wire --simulator --device simulator_no_runtime_config
+
+extends: simulator_usb_hub
+
+runtime_config_supported: false   # no runtime configuration
+
+usb:
+  product: OBMF-ICP USBIP Simulator (no runtime config)

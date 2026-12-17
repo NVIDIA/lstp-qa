@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Acknowledge APPLY_CONFIGURATION before validating a changed or previously rejected
+# channel configuration. Re-enabling a known-good configuration is still immediate.
+
+extends: simulator_usb_hub
+apply_delay_ms: 30
+
+usb:
+  product: OBMF-ICP USBIP Simulator (slow apply)

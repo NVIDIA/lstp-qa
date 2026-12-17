@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Spec: OBMF-ICP 1.0.0 with Errata 1 as accepted on 7 Dec 2026.
+#
+# THE DEFAULT HUB.  This is the Device the suite is written against; every other file in this
+# directory is this one with a few keys changed (`extends: simulator_usb_hub`).
+#
+#   * Errata 1 of the specification, runtime configuration and the manufacturing flow supported
+#   * 14 GPIOs: 10 free, 2 shared with the I2C controller (7, 8), 2 with the UART (10, 11)
+#   * GPIOs wired in loopback (an output to an input) and a UART whose TX is wired to its RX
+#   * an I2C controller with an EEPROM and one more SMBus device on its bus
+#   * GPIO interrupts as Interrupt Notify (command 4), carried on Bulk IN; no datagrams
+#   * Bulk IN and Bulk OUT only: a USB hub shall not implement the Interrupt endpoints, which are for
+#     other OBMF-ICP devices (variants: simulator_interrupt_in, simulator_interrupt_in_out)
+#   * an MMIO channel, and a vendor-defined region after the channels
+#
+# Two readers use this file:
+#   * the simulator builds the device from it (the register map is in simulator/registers.py);
+#   * the tests read `name`, `nodes` and `channels` as "what the Device must show":
+#       pytest wire --simulator --device simulator_usb_hub
+#
+# The I2C controller can only use GPIO 7 and 8, the UART only GPIO 10 and 11.  When such a channel
+# is not enabled its pads are plain GPIOs.  GPIO numbers are GPIO_INDEX values, counted from 0.
+
+name: OBMF-ICP USB Hub App Node   # Channel 0 device name
+nodes: 1                          # OBMF-ICP nodes (USB interfaces)
+usb_hub: true                     # USB Hub for Servers: only Bulk IN and Bulk OUT
+
+# What the tests expect of Channel 0 (the product definition; the simulator builds the same values
+# from the `channel0` section below, so these two have to agree).
+pci_sig_vendor_id: 0xFFFF         # VENDOR_ID: the simulator's vendor has no PCI-SIG Vendor ID
+vendor_region: true               # a vendor-defined configuration region follows the channels
+manufacturing_mode: true          # CONFIG_STATUS MANUF_CONFIG_LOCK_SUPPORTED (Errata 1 issue 7);
+                                  # what is saved survives a power cycle, not a new connection
+runtime_config_supported: true    # CONFIG_STATUS RUNTIME_CONFIG_SUPPORTED: a locked channel can be
+                                  # reconfigured, enabled and disabled until the next reset
+
+usb:
+  vendor_id: 0x1209               # pid.codes, the open source VID; never shipped on hardware
+  product_id: 0xB0F1              # not in usb.ids, so lsusb prints the strings below
+  manufacturer: OBMF-ICP Simulator
+  product: OBMF-ICP USBIP Simulator
+  serial_number: SIM0001
+  interface: OCP OBMF
+  max_transfer_size: 1024         # wMaxWrTransferSize and wMaxRdTransferSize
+  interrupt_in: 0                 # wMaxRdInterruptSize: no Interrupt IN endpoint; notifications arrive on Bulk IN
+  interrupt_out: 0                # wMaxWrInterruptSize: no Interrupt OUT endpoint; the host answers on Bulk OUT
+
+channel0:
+  vendor_id: 0xFFFF               # "no PCI-SIG vendor id available"
+  device_id: 0x0001
+  vendor_region_size: 4096        # vendor-defined configuration bytes after the channels
+
+channels:                         # in the order of the Channel 0 channel list
+  - name: HUB_GPIO
+    number: 1
+    type: gpio
+    pins: 14                      # GPIO 0 .. 13
+    index_limit: 4096             # GPIO_INDEX is 12 bits: 14 .. 4095 are valid but unused, so an entry can move
+    datagram_notify: false        # interrupts are Interrupt Notify (command 4), acknowledged by the host;
+                                  # true: Interrupt Notify Datagram (command 5), no acknowledgement
+    outputs: [0, 2, 4, 6, 8, 10]  # the pins that boot as outputs; the rest are inputs
+    no_interrupts: [13]           # GPIO 13 is an input that cannot raise an interrupt (status 0x41)
+
+    # The pins the GPIO test cases call A to E, and the wires on the board between them.  Four
+    # wires: A and B each need an input that reads them back, C and D each need an output that
+    # drives them.  GPIO 7, 8, 10 and 11 are left out because the I2C controller and the UART
+    # take them while enabled, and GPIO 12 is the SMBALERT# input.
+    test_pins:
+      A: 0                        # output, read back on GPIO 1
+      B: 2                        # output, read back on GPIO 3
+      C: 5                        # input with interrupts, driven by GPIO 4
+      D: 9                        # input with interrupts, driven by GPIO 6
+      E: 13                       # input without interrupts
+    loopback:                     # wires: the pad of the output goes to the pad of the input
+      - {output: 0, input: 1}
+      - {output: 2, input: 3}
+      - {output: 4, input: 5}
+      - {output: 6, input: 9}
+
+    pin_names:                    # GPIO_NAME of each pin as the board names it (GPIO_INDEX: name)
+      0: GPIO0
+      1: GPIO1
+      2: GPIO2
+      3: GPIO3
+      4: GPIO4
+      5: GPIO5
+      6: GPIO6
+      7: GPIO7
+      8: GPIO8
+      9: GPIO9
+      10: GPIO10
+      11: GPIO11
+      12: GPIO12
+      13: GPIO13
+
+  - name: HUB_I2C
+    number: 2
+    type: i2c_controller
+    uses_gpio: [7, 8]             # SDA = GPIO 7, SCL = GPIO 8; no other pads possible
+    speeds_khz: [100, 400, 1000]  # apply refuses the other speed code, 3 (3.4 MHz)
+    default_speed_khz: 400
+    options:                      # I2C_CONTROLLER_OPTIONS bits and the Errata 1 issue 9 fields
+      bus_recovery: true
+      auto_bus_recovery: true
+      bus_override: true
+      host_notify: false          # the hub has no I2C target role, so no SMBus Host Notify
+      bus_timeouts: true          # SCL_LOW_TIMEOUT_MS and SDA_LOW_TIMEOUT_MS
+      glitch_filter: false        # GLITCH_FILTER_WIDTH_NS must stay 0
+    max_arbitration_retries: 4    # ARBITRATION_RETRIES 0 .. 4: other controllers can share the bus
+    alert_pin: 12                 # GPIO 12 (an input) is wired to SMBALERT#
+    devices:                      # the targets on the bus, an EEPROM and one SMBus device; any
+                                  # other address NACKs
+      - address: 0x50
+        name: scratch EEPROM      # tests may overwrite all of it
+        type: eeprom
+        size: 256
+        address_bytes: 1
+        write_cycle_ms: 5         # no ACK for this long after a write
+      - address: 0x48
+        name: temperature sensor  # an SMBus device
+        type: register
+        alert: true               # can pull SMBALERT# low
+        fixed_register: {offset: 0x00, value: [0x19, 0x80]}   # always reads 25.5 degrees
+        rw_register: 0x02         # the configuration register
+
+  - name: HUB_UART
+    number: 3
+    type: serial
+    uses_gpio: [10, 11]           # TX = GPIO 10, RX = GPIO 11; no other pads possible
+    baud_rates: {min: 9600, max: 921600}   # UART_SPEED_HZ that apply accepts; anything else fails
+    data_bits: [8]                # UART_DATA_BITS that apply accepts
+    stop_bits: [1]                # UART_STOP_BITS that apply accepts
+    parity: [none, odd, even, mark, space]   # UART_PARITY names that apply accepts
+    flow_control: [none, xon_xoff, rts_cts, dsr_dtr]   # accepted by apply; nothing holds the transmitter
+    peer: loopback                # TX is wired back to RX; the other choice is `agent` (a console or
+                                  # a fixture that answers with more or fewer characters)
+
+  - name: HUB_MMIO
+    number: 4
+    type: mmio
+    window_base: 0x10000000       # MMIO_WINDOW_BASE_ADDRESS
+    window_size: 4096             # MMIO_WINDOW_SIZE: RAM, zero after a reset
+    max_read_size: 256            # MAX_MMIO_READ_SIZE
+    max_write_size: 256           # MAX_MMIO_WRITE_SIZE

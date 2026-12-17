@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub whose UART is a Consumer channel and talks to an agent instead of to itself.
+#
+# TX goes to another party (`peer: agent`), so a test can send characters on RX that it did
+# not transmit, and can ask the peer to hold the transmitter, drop the carrier or sample the
+# lines.  The yaml says what the UART offers: a receive buffer, a transmit buffer, carrier
+# detect and line override.
+#
+# It runs TS-WIRE-SER-006, 011, 015, 016, 017 and 020 and TS-WIRE-CFG-049, which skip on a
+# UART that is wired back to itself.  The loopback tests skip here.
+# It also runs TS-WIRE-CFG-018 (the UART has DEVICE_ROLE 1).
+# Run it with: pytest wire --simulator --device simulator_uart_agent
+
+extends: simulator_usb_hub
+
+usb:
+  product: OBMF-ICP USBIP Simulator (UART agent)
+
+channels:
+  - name: HUB_UART
+    role: consumer                # DEVICE_ROLE 1: the UART is a Consumer channel (TS-WIRE-CFG-018)
+    peer: agent                   # TX goes to an agent (a console or a fixture)
+    rx_buffer: 1024               # characters the receive buffer holds; more is an overrun
+    tx_buffer: 64                 # characters the transmit buffer holds while TX is held
+    carrier_detect: true          # the Device has a carrier-detect input
+    line_override: true           # SERIAL_CONTROL overrides the RX and TX lines

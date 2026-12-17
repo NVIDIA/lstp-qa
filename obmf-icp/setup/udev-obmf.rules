@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# /etc/udev/rules.d/60-obmf-qa.rules
+#
+# Device nodes for running the obmf-icp tests as a user of the group obmf-qa, not as root:
+# libusb access to the hubs under test (the wire tests, and the driver tests that read the wire),
+# and the usbmon capture of the driver tests.  The gpiochip, i2c and tty nodes of the driver
+# already belong to the groups gpio, i2c and dialout on Raspberry Pi OS: put the user there; the
+# MMIO window nodes (/dev/obmf-mmioN, driver mode 0600) get the group of this file.
+#
+# Install: `sudo setup/install_user_access` (obmf-icp/README.md, "Setup: run without sudo"), which
+# also adds the USB ID of your Device.  By hand:
+#   sudo install -m 0644 udev-obmf.rules /etc/udev/rules.d/60-obmf-qa.rules
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --subsystem-match=usb         # replug a real hub; usbmon: next modprobe
+#
+# Check afterwards:  ls -l /dev/usbmon*   and   ls -l /dev/bus/usb/<bus>/<device>
+# The usbmon rule matches the node name only, not its SUBSYSTEM: the kernel registers the nodes
+# in a class called "usbmon" (drivers/usb/mon/mon_bin.c), but that was read from the source and
+# not seen on a machine, and the name `usbmon<bus>` is enough to pick them.  install_user_access
+# warns if a node does not get the group.  To see the real subsystem: `udevadm info -a /dev/usbmon1`.
+
+# The simulated hub (simulator/serve.py, as the usbip attached device).  The USB ID of the Device
+# under test is added by install_user_access (--usb-id).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", ATTR{idProduct}=="b0f1", ENV{.OBMF_QA_DEVICE}="1"
+
+# The driver tests re-enumerate only the selected devices. The leading dot keeps
+# the match local to this event. MODE alone affects the node, not the sysfs attribute.
+ENV{.OBMF_QA_DEVICE}=="1", GROUP="obmf-qa", MODE="0660", RUN+="/usr/bin/chgrp obmf-qa /sys%p/authorized", RUN+="/usr/bin/chmod g+w /sys%p/authorized"
+
+# The binary usbmon interface; the debugfs text interface stays root-only, so the cases that need
+# the transfer flags use this one (README.md, "usbmon is not an analyser").
+KERNEL=="usbmon[0-9]*", GROUP="obmf-qa", MODE="0660"
+
+# The MMIO window of the driver (obmf_mmio.ko): one character device for each MMIO channel.
+KERNEL=="obmf-mmio[0-9]*", SUBSYSTEM=="misc", GROUP="obmf-qa", MODE="0660"

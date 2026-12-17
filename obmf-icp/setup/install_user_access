@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# One-time setup of a Linux test machine so that the obmf-icp tests run as your own user, with no
+# sudo in front of pytest.
+#
+#   sudo setup/install_user_access [--user NAME] [--usb-id VID:PID]...
+#
+# It does four things, each of which can be undone by deleting the file it names:
+#   1. makes the group obmf-qa and adds the user to it, and to gpio, i2c and dialout when the
+#      machine has them (the gpiochip, i2c and tty nodes of the driver);
+#   2. installs /etc/udev/rules.d/60-obmf-qa.rules: the group gets the USB device of the simulated
+#      hub and of each --usb-id (the Device under test), and the usbmon and MMIO window nodes;
+#   3. installs /etc/sudoers.d/obmf-qa: the group may run `sudo -n tee` on the few sysfs files the
+#      driver tests write, read the kernel log and attach the simulated hub with usbip.  Read the
+#      comments in setup/sudoers.obmf-user first: it is a lot on a shared machine and fine on a
+#      bench machine of your own;
+#   4. loads usbmon and at24 at boot (/etc/modules-load.d/obmf-qa.conf), for the driver tests:
+#      a user cannot load a module, and the I2C EEPROM cases need at24 (utils/i2c/adapter.py runs
+#      a plain `modprobe at24`, which only works as root).
+#
+# Log out and in again afterwards, so that the new groups apply.  Run it again after the files in
+# this directory change, or to add another --usb-id: it is idempotent.
+#
+# Not yet run on a machine: it passes `bash -n`.  The sudoers file is checked with visudo before
+# it is installed and the whole configuration is checked again after it: if that fails, the file
+# is removed (or the previous one put back), so a mistake does not leave sudo refusing everyone.
+set -euo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+GROUP=obmf-qa
+UDEV_TARGET=/etc/udev/rules.d/60-obmf-qa.rules
+SUDOERS_TARGET=/etc/sudoers.d/obmf-qa
+MODULES_TARGET=/etc/modules-load.d/obmf-qa.conf
+
+user="${SUDO_USER:-}"
+usb_ids=()
+
+usage() {
+  sed -n '5,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while (($#)); do
+  case "$1" in
+    --user) user="${2:?--user needs a name}"; shift 2 ;;
+    --usb-id) usb_ids+=("${2:?--usb-id needs VID:PID}"); shift 2 ;;
+    -h | --help) usage 0 ;;
+    *) echo "ERROR: unknown argument $1" >&2; usage 1 ;;
+  esac
+done
+
+[[ $EUID -eq 0 ]] || { echo "ERROR: run this with sudo" >&2; exit 1; }
+[[ -n "$user" && "$user" != root ]] || {
+  echo "ERROR: name the user who will run the tests: --user NAME" >&2
+  exit 1
+}
+id "$user" >/dev/null 2>&1 || { echo "ERROR: no user $user" >&2; exit 1; }
+for id in "${usb_ids[@]+"${usb_ids[@]}"}"; do
+  [[ "$id" =~ ^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$ ]] || {
+    echo "ERROR: --usb-id $id is not VID:PID in hex, for example 1234:cf11 (see lsusb)" >&2
+    exit 1
+  }
+done
+
+echo "==> group $GROUP and the groups of the driver's device nodes"
+groupadd -f "$GROUP"
+for group in "$GROUP" gpio i2c dialout; do
+  if getent group "$group" >/dev/null; then
+    usermod -aG "$group" "$user"
+    echo "    $user is in $group"
+  else
+    echo "    no group $group on this machine, skipped"
+  fi
+done
+
+echo "==> udev rule $UDEV_TARGET"
+{
+  # Mark each configured USB ID before the common access rule consumes the marker.
+  for id in "${usb_ids[@]+"${usb_ids[@]}"}"; do
+    vendor="${id%%:*}"
+    product="${id##*:}"
+    echo "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"${vendor,,}\"," \
+      "ATTR{idProduct}==\"${product,,}\", ENV{.OBMF_QA_DEVICE}=\"1\""
+  done
+  cat "$HERE/udev-obmf.rules"
+} >"$UDEV_TARGET.new"
+chmod 0644 "$UDEV_TARGET.new"
+mv "$UDEV_TARGET.new" "$UDEV_TARGET"
+udevadm control --reload
+udevadm trigger --subsystem-match=usb --subsystem-match=misc  # usbmon: after its modprobe, below
+
+echo "==> sudoers $SUDOERS_TARGET (checked with visudo before and after)"
+# sudo reads every file of /etc/sudoers.d except those whose name contains a '.' or ends in '~'
+# (sudoers(5), @includedir).  So $staged and $previous below are not read until they are renamed
+# to $SUDOERS_TARGET, and a failed check can always be undone by renaming back or removing.
+install_sudoers() {
+  local source="$HERE/sudoers.obmf-user"
+  local staged="$SUDOERS_TARGET.new"
+  local previous="$SUDOERS_TARGET.previous"
+  # Called as `install_sudoers || exit 1`, where `set -e` does not apply: every step says so.
+  visudo -c -f "$source" || return 1
+  install -m 0440 -o root -g root "$source" "$staged" || return 1
+  rm -f "$previous"
+  if [[ -e "$SUDOERS_TARGET" ]]; then
+    mv -f "$SUDOERS_TARGET" "$previous" || return 1
+  fi
+  mv -f "$staged" "$SUDOERS_TARGET" || return 1
+  # The whole configuration: an alias defined twice, or a name that clashes with another file,
+  # only shows here.
+  if visudo -c >/dev/null; then
+    rm -f "$previous"
+    return 0
+  fi
+  echo "ERROR: visudo rejects the configuration with the new file; undoing" >&2
+  rm -f "$SUDOERS_TARGET"
+  if [[ -e "$previous" ]]; then
+    mv -f "$previous" "$SUDOERS_TARGET"
+  fi
+  return 1
+}
+install_sudoers || exit 1
+
+echo "==> usbmon and at24 at boot ($MODULES_TARGET)"
+printf '%s\n' usbmon at24 >"$MODULES_TARGET"
+# A kernel may lack either module (no CONFIG_USB_MON, no CONFIG_EEPROM_AT24): the cases that need
+# it skip, so a missing module is a note and not an error.
+for module in usbmon at24; do
+  modprobe "$module" || echo "    note: no $module module in this kernel; the cases that need it will skip"
+done
+
+# The udev rules are applied to the usbmon nodes only now that the module is loaded.
+udevadm trigger --subsystem-match=usbmon
+udevadm settle
+for node in /dev/usbmon[0-9]*; do
+  [[ -e "$node" ]] || continue
+  if [[ "$(stat -c %G "$node")" != "$GROUP" ]]; then
+    echo "    WARNING: $node is not in group $GROUP; see the usbmon rule in $UDEV_TARGET" >&2
+  fi
+  break
+done
+
+echo
+echo "Done.  $user must log out and in again.  Then, as $user, check:"
+echo "  id -nG                      # lists $GROUP"
+echo "  sudo -n -l tee /dev/kmsg    # prints the tee line, no password"
+echo "  ls -l /dev/usbmon*          # group $GROUP, mode 0660"
