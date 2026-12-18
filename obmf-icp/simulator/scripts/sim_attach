@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Start the simulated hub and attach it to this machine over USB/IP: the commands of the Quick
+# start in simulator/README.md, nothing else. It loads no kernel module and runs no test.
+#
+#   sim_attach up [DEVICE]   modprobe vhci-hcd; python -m simulator.serve --control in the
+#                            background; usbip attach -r 127.0.0.1 -b 1-1
+#   sim_attach attach        usbip attach again (after a `disconnect` fault)
+#   sim_attach down          usbip detach (the port that holds this device), stop the simulator
+#
+# DEVICE is a stem in devices/simulator/, default simulator_usb_hub. Run it as your own user; the
+# commands that need root call sudo. The simulator's log and pid file are in a directory that only
+# you can use, $XDG_RUNTIME_DIR/obmf-simulator-<uid> (/tmp/obmf-simulator-<uid> without it).
+#   OBMF_PYTHON   python of the venv, default .venv/bin/python of obmf-icp
+#   OBMF_SIM_TRACE   all or traffic: the simulator logs every request and answer (--trace)
+#
+# `up` fails, and stops the simulator it started, when the simulator does not listen or the
+# attach fails. `down` exits non-zero when the detach fails, and still stops the simulator.
+set -euo pipefail
+
+SUITE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DEVICE_DEFAULT=simulator_usb_hub
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/obmf-simulator-$(id -u)"
+LOG="$STATE_DIR/simulator.log"
+PID_FILE="$STATE_DIR/simulator.pid" # "<pid> <start time>": the pair names one process for good
+HOST=127.0.0.1
+USBIP_PORT=3240
+BUSID=1-1
+VHCI_SYSFS="${OBMF_VHCI_SYSFS:-/sys/devices/platform/vhci_hcd.0}" # there while vhci-hcd is loaded
+POLL_S="${OBMF_SIM_POLL_S:-0.5}"
+POLLS=40 # how long `up` waits for the simulator to listen: POLLS * POLL_S seconds
+
+run() { # say what runs, then run it
+  echo "+ $*"
+  "$@"
+}
+
+python_of_venv() {
+  if [[ -n "${OBMF_PYTHON:-}" ]]; then
+    echo "$OBMF_PYTHON"
+  else
+    echo "$SUITE_DIR/.venv/bin/python"
+  fi
+}
+
+# ---- the state directory: the log and the pid file are ours, not whatever a /tmp name holds
+check_state_dir() {
+  [[ ! -e "$STATE_DIR" && ! -L "$STATE_DIR" ]] && return 0
+  if [[ -L "$STATE_DIR" || ! -d "$STATE_DIR" || ! -O "$STATE_DIR" ]]; then
+    echo "ERROR: $STATE_DIR is not a directory of yours; remove it and run again" >&2
+    return 1
+  fi
+}
+
+prepare_state_dir() {
+  check_state_dir || return 1
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+}
+
+# ---- the simulator process
+process_start() { # the start time of a process, the same text every time it is asked for
+  ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ *//; s/ *$//'
+}
+
+# Prints the pid of the simulator that `up` started, if that process is still the one: a pid that
+# the system has given to another program since is not signalled.
+simulator_pid() {
+  local pid started
+  [[ -f "$PID_FILE" ]] || return 1
+  read -r pid started <"$PID_FILE" || return 1
+  [[ -n "$pid" && -n "$started" ]] || return 1
+  [[ "$(process_start "$pid")" == "$started" ]] || return 1
+  ps -o command= -p "$pid" 2>/dev/null | grep -q 'simulator\.serve' || return 1
+  echo "$pid"
+}
+
+stop_simulator() {
+  local pid
+  if pid="$(simulator_pid)"; then
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE"
+}
+
+# The listening sockets are looked at, not connected to: the simulator serves one host at a
+# time, and a probe that connects and leaves could confuse it.
+port_is_in_use() {
+  ss -H -ltn "sport = :$USBIP_PORT" | grep -q .
+}
+
+listens_for() { # is process $1 the one that listens on the port
+  ss -H -ltnp "sport = :$USBIP_PORT" | grep -q "pid=$1,"
+}
+
+wait_until_listening() {
+  local pid="$1"
+  for _ in $(seq 1 "$POLLS"); do
+    listens_for "$pid" && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "ERROR: the simulator exited:" >&2
+      cat "$LOG" >&2
+      return 1
+    fi
+    sleep "$POLL_S"
+  done
+  echo "ERROR: the simulator does not listen on port $USBIP_PORT; its log:" >&2
+  cat "$LOG" >&2
+  return 1
+}
+
+# ---- the USB/IP side
+attach() {
+  run sudo modprobe vhci-hcd || return 1
+  run sudo usbip attach -r "$HOST" -b "$BUSID" || return 1
+}
+
+# Prints the vhci port that holds this simulator's device, and nothing when none does. The port
+# is looked up by the address it was attached from, not assumed to be 0.
+simulator_vhci_port() {
+  [[ -d "$VHCI_SYSFS" ]] || return 0 # the module is not loaded, so nothing is attached
+  sudo usbip port | awk -v url="usbip://$HOST:$USBIP_PORT/$BUSID" '
+    /^Port [0-9]+:/ { port = $2; sub(":", "", port) }
+    !found && length($0) >= length(url) && substr($0, length($0) - length(url) + 1) == url {
+      print port + 0
+      found = 1
+    }'
+}
+
+up() {
+  local device="${1:-$DEVICE_DEFAULT}" python pid trace=()
+  [[ -n "${OBMF_SIM_TRACE:-}" ]] && trace=(--trace "$OBMF_SIM_TRACE")
+  python="$(python_of_venv)"
+  prepare_state_dir || return 1
+  stop_simulator # one that an earlier `up` left running
+  if port_is_in_use; then
+    echo "ERROR: something already listens on port $USBIP_PORT; stop it first" >&2
+    return 1
+  fi
+  cd "$SUITE_DIR"
+  echo "+ $python -m simulator.serve --device $device --host $HOST --control ${trace[*]:-}   (log: $LOG)"
+  nohup "$python" -m simulator.serve --device "$device" --host "$HOST" --control ${trace[@]+"${trace[@]}"} \
+    >"$LOG" 2>&1 </dev/null &
+  pid=$!
+  echo "$pid $(process_start "$pid")" >"$PID_FILE"
+  wait_until_listening "$pid" || { stop_simulator; return 1; }
+  if ! attach; then
+    echo "ERROR: attaching failed; stopping the simulator" >&2
+    stop_simulator
+    return 1
+  fi
+  echo "attached: simulator pid $pid, vhci port $(simulator_vhci_port)"
+}
+
+down() {
+  local status=0 port="" state_dir_is_ours=yes
+  check_state_dir || { status=1; state_dir_is_ours=no; } # then its pid file is not to be trusted
+  port="$(simulator_vhci_port)" || status=1
+  if [[ -n "$port" ]]; then
+    run sudo usbip detach -p "$port" || status=1
+  fi
+  [[ "$state_dir_is_ours" == yes ]] && stop_simulator
+  return "$status"
+}
+
+case "${1:-}" in
+  up) shift; up "$@" ;;
+  attach) attach ;;
+  down) down ;;
+  *) sed -n '/^# Start the/,/^#   OBMF_SIM_TRACE/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub without a manufacturing mode.
+#
+# CONFIG_STATUS MANUF_CONFIG_LOCK_SUPPORTED reads 0: a commit and persist on apply do nothing.
+# It runs TS-WIRE-CFG-014, 019 and 020.
+# Run it with: pytest wire --simulator --device simulator_no_manufacturing
+
+extends: simulator_usb_hub
+
+manufacturing_mode: false         # no manufacturing mode (Errata 1 issue 7)
+
+usb:
+  product: OBMF-ICP USBIP Simulator (no manufacturing)

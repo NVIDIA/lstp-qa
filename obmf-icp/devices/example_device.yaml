@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# TEMPLATE for a real OBMF-ICP Device: copy this file to devices/<your_device>.yaml, change the
+# values to what the Device shows, and select it with
+#
+#       pytest wire --device <your_device>
+#
+# Every key is explained in README.md, "Add a new device".  The tests read this file as "what the
+# Device must show"; most of it can be checked by hand with the descriptors and Channel 0 first.
+#
+# All Devices follow OBMF-ICP 1.0.0 with Errata 1 (effective 7 December 2026).
+#
+# The USB ID is read from sysfs before the run to find the Device, and a Device with another ID is
+# refused, so --usb-path is needed only when several Devices share the ID.
+#
+# What the descriptors of this example show (the tests read them live; they are listed here for
+# the reader):
+#   - One OBMF-ICP interface (class 0xEF/0x09/0x01), so `nodes` is 1.
+#   - Bulk IN and Bulk OUT, 512 bytes (high speed), and no Interrupt endpoint, so the tests that
+#     need one are not run.
+#
+# Nothing is wired to the pins, so `test_pins` and `loopback` are not stated and the cases that
+# need them are not run.  No I2C target is connected: the I2C Controller channel lists no devices.
+# The UART's TX is wired back to its RX.
+
+name: Example Device   # Channel 0 device name (OBMF_DEVICE_NAME), DISC-028
+nodes: 1               # OBMF-ICP nodes (USB interfaces) the Device implements
+usb_hub: true          # Set false for a general OBMF-ICP device outside the server hub profile.
+
+usb:                   # idVendor and idProduct of the USB device descriptor
+  vendor_id: 0x1234
+  product_id: 0xCF11
+
+# VENDOR_ID of Channel 0, DISC-027: the vendor's PCI-SIG Vendor ID, or 0xFFFF when it has none.
+pci_sig_vendor_id: 0xFFFF
+
+vendor_region: false        # no vendor-defined configuration region (VENDOR_CONFIGURATION_OFFSET 0)
+manufacturing_mode: false   # no manufacturing lock to test
+
+channels:       # the layout the Device boots with, in channel-number order (1, 2, 3, 4)
+  - name: I2C
+    type: i2c_controller
+    role: producer
+    devices: []             # nothing on the bus: every address must NACK
+  - name: UART
+    type: serial
+    role: producer
+    peer: loopback          # TX wired to RX
+  - name: GPIO
+    type: gpio
+    role: producer
+    pin_names:              # GPIO_NAME of each pin as the Device sends it (GPIO_INDEX: name)
+      0: GPIO0
+      1: GPIO1
+      2: GPIO2
+      3: GPIO3
+      4: GPIO4
+      5: GPIO5
+      6: GPIO6
+      7: GPIO7
+      8: GPIO8
+      9: GPIO9
+      10: GPIO10
+      11: GPIO11
+  - name: MMIO
+    type: mmio
+    role: producer
+    window_base: 0x10000000   # MMIO_WINDOW_BASE_ADDRESS
+    window_size: 4096         # MMIO_WINDOW_SIZE, bytes
+    max_read_size: 256        # MAX_MMIO_READ_SIZE, bytes
+    max_write_size: 256       # MAX_MMIO_WRITE_SIZE, bytes
+    # Documented regions of the window, if the vendor documents any; the cases that need a region
+    # (a read-only one, a privileged one) are not run without it.
+    # regions:
+    #   - {name: scratch, address: 0x10000000, size: 512, access: rw}
+    #   - {name: id, address: 0x10000200, size: 16, access: r, stable: true}
+
+# DISC-019: a superset of every layout the product supports. Each channel the Device lists must
+# be one of these, and none may be used twice.
+capabilities:
+  channels:
+    - {name: I2C, type: i2c_controller, role: producer}
+    - {name: UART, type: serial, role: producer}
+    - {name: GPIO, type: gpio, role: producer}
+    - {name: MMIO, type: mmio, role: producer}
+
+# A logic analyser on the bench, read with sigrok-cli (run with --analyser). Not enabled.
+# Uncomment and fill in the channels of your wiring.
+#
+# analyser:
+#   driver: fx2lafw          # sigrok-cli --scan lists the drivers
+#   connection: "1.12"       # optional: sigrok conn= (USB bus.address, or a serial port)
+#   samplerate_hz: 4000000   # at least ten times the fastest SCL or UART clock
+#   startup_s: 1.0           # how long a recording needs before it is really sampling
+#   pads: {0: D0, 1: D1}     # GPIO_INDEX -> analyser channel
+#   i2c:  {scl: D2, sda: D3}
+#   uart: {tx: D4}
+
+# The suite expects the Device to comply with the specification as fully as it can.  Only where it
+# cannot, list here what does not apply, each with the reason: a listed test is not run, and a
+# requirement is reported as "not required", as is every test that covers only listed
+# requirements.  Test ids (TS-...) and requirement ids are those of the header above each test.
+# Leave this section out if the Device complies.
+#
+# not_required:
+#   tests:
+#     TS-WIRE-USB-011: the Device has no pad that the bench can drive
+#   requirements:
+#     GPIO-010: the Device does not implement drive strength or slew rate

@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub with an Interrupt IN endpoint and no Interrupt OUT endpoint, as a device that is
+# not a USB hub may have (OBMF-ICP over USB 1.0, 5.3.3 makes Interrupt OUT optional): GPIO
+# notifications go out on Interrupt IN, and the host answers them on Bulk OUT.
+# Run it with: pytest wire --simulator --device simulator_interrupt_in
+
+extends: simulator_usb_hub
+usb_hub: false
+
+usb:
+  product: OBMF-ICP USBIP Simulator (Interrupt IN)
+  interrupt_in: 64                # Interrupt IN endpoint
+  interrupt_out: 0                # no Interrupt OUT endpoint

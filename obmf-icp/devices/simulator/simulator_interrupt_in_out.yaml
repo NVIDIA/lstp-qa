@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The default hub with an Interrupt IN and an Interrupt OUT endpoint, as a device that is not a USB
+# hub may have: GPIO notifications go out on Interrupt IN, and the host answers them on Interrupt
+# OUT.  The Linux driver reads only the bulk endpoints, so a driver run on it shows the driver
+# leaves the interrupt endpoints alone.
+# Run it with: pytest wire driver --simulator --device simulator_interrupt_in_out
+
+extends: simulator_usb_hub
+usb_hub: false
+
+usb:
+  product: OBMF-ICP USBIP Simulator (Interrupt IN and OUT)
+  interrupt_in: 64                # Interrupt IN endpoint
+  interrupt_out: 64               # Interrupt OUT endpoint
+
+# The controller advertises Host Notify for the driver test. Unlike GPIO
+# notifications, the injected I2C request travels on Bulk IN (I2CC-068).
+channels:
+  - name: HUB_I2C
+    options:
+      host_notify: true

@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# /etc/sudoers.d/obmf-qa
+#
+# For running the tests (obmf-icp/) as YOUR user instead of root, on a bench machine such as a
+# Raspberry Pi.
+#
+# The tests write to a few root-owned files; utils/linux/privileged.py does it with `sudo -n tee
+# <file>` when the file refuses, so sudo may write exactly these files and nothing else, and read
+# the kernel log.  The group obmf-qa gets the rights; add a user to it with
+#   sudo groupadd -f obmf-qa && sudo usermod -aG obmf-qa <user>      (log in again afterwards)
+#
+# Install: `sudo setup/install_user_access`, which does the following and the udev rule.  By hand:
+#   sudo visudo -c -f sudoers.obmf-user
+#   sudo install -m 0440 -o root -g root sudoers.obmf-user /etc/sudoers.d/obmf-qa
+#   sudo visudo -c
+# Check that the rules are there, as the user:   sudo -n -l tee /dev/kmsg
+#
+# Whoever is in the group can unbind and bind the obmf driver, add and remove I2C devices
+# and write lines into the kernel log. USB re-enumeration is scoped by udev. That is a lot on a
+# shared machine and fine on a bench machine of your own.  Never widen a rule to "tee *": a glob
+# also matches spaces, so it would let `tee` write to any file.  The patterns with a variable
+# part are anchored regular expressions (sudo 1.9.10 or newer, Raspberry Pi OS bookworm has
+# 1.9.13); on an older sudo they match nothing and those commands are refused, not widened.
+# sudo needs absolute paths: check with `command -v tee dmesg`.
+
+Cmnd_Alias OBMF_QA_WRITES = \
+    /usr/bin/tee /sys/bus/usb/drivers/obmf/bind, \
+    /usr/bin/tee /sys/bus/usb/drivers/obmf/unbind, \
+    /usr/bin/tee /dev/kmsg, \
+    /usr/bin/tee ^/sys/bus/i2c/devices/i2c-[0-9]+/(new|delete)_device$
+
+# Attaching the simulated hub over USB/IP (simulator/scripts/sim_attach), and the kernel modules
+# the tests need.  Only the simulator's own address, and only these module names.  `down` detaches
+# the port that holds the simulator (found with `usbip port`), so any port number is allowed (an
+# anchored regular expression, like the ones above).
+# install_user_access loads usbmon and at24 at boot, so the two modprobe lines are only a fallback
+# for a test that asks for a module through `sudo -n modprobe`; the current helpers
+# (utils/i2c/adapter.py: bind_at24) run a plain `modprobe at24`, which a user cannot do.
+Cmnd_Alias OBMF_QA_USBIP = \
+    /usr/sbin/modprobe vhci-hcd, \
+    /usr/sbin/modprobe usbmon, \
+    /usr/sbin/modprobe at24, \
+    /usr/sbin/usbip attach -r 127.0.0.1 -b 1-1, \
+    /usr/sbin/usbip ^detach -p [0-9]+$, \
+    /usr/sbin/usbip port
+
+# The kernel log of a run (the driver's lines after a mark); a user may not read it when
+# kernel.dmesg_restrict is 1, which is the default on Debian.
+Cmnd_Alias OBMF_QA_LOG = /usr/bin/dmesg --notime
+
+%obmf-qa ALL=(root) NOPASSWD: OBMF_QA_WRITES, OBMF_QA_LOG, OBMF_QA_USBIP

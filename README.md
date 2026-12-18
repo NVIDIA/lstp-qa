@@ -1,4 +1,8 @@
-# LSTP QA Test Suite
+# LSTP/OBMF-ICP QA
+
+For OBMF-ICP 1.0.0 with Errata 1, see the [OBMF-ICP README](obmf-icp/README.md)
+for instructions on running the wire and Linux driver tests with a USB device
+or the simulator. The rest of this README covers LSTP.
 
 Hardware-level regression tests for the LSTP host-and-device ecosystem. Pytest
 exercises SPI, GPIO, IRQ, LED, I2C, UART, and IPMI interfaces that the Linux
